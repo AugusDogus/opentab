@@ -1,61 +1,33 @@
 {
   "name": "opentab",
   "private": true,
-  "workspaces": {
-    "packages": [
-      "apps/*",
-      "packages/*"
-    ],
-    "catalog": {
-      "@t3-oss/env-core": "^0.13.10",
-      "dotenv": "^17.2.2",
-      "zod": "^4.1.13",
-      "typescript": "^5",
-      "@types/bun": "^1.3.4",
-      "@trpc/server": "^11.7.2",
-      "better-auth": "^1.4.7",
-      "@trpc/client": "^11.7.2",
-      "@better-auth/expo": "^1.4.7",
-      "react": "19.1.0",
-      "react-dom": "19.1.0",
-      "@types/react": "~19.1.10",
-      "@types/react-dom": "~19.1.10",
-      "tailwindcss": "^4"
-    }
-  },
   "type": "module",
+  "packageManager": "pnpm@11.29.0",
+  "engines": {
+    "node": ">=24.18"
+  },
   "scripts": {
-    "lint": "oxlint && oxfmt --write",
     "dev": "turbo dev",
-    "build": "turbo build",
-    "typecheck": "turbo typecheck",
-    "dev:extension": "turbo -F @opentab/extension dev",
-    "dev:native": "turbo -F @opentab/native dev",
-    "dev:server": "turbo -F @opentab/server dev",
-    "db:push": "turbo -F @opentab/db db:push",
-    "db:studio": "turbo -F @opentab/db db:studio",
-    "db:generate": "turbo -F @opentab/db db:generate",
-    "db:migrate": "turbo -F @opentab/db db:migrate",
-    "db:local": "turbo -F @opentab/db db:local",
+    "build": "turbo build --summarize",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint apps packages",
+    "test": "pnpm --filter @opentab/server build && vitest run",
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "dev:server": "pnpm --filter @opentab/server dev",
+    "dev:extension": "pnpm --filter @opentab/extension dev",
     "release": "bumpp"
   },
-  "dependencies": {
-    "dotenv": "catalog:",
-    "zod": "catalog:"
-  },
   "devDependencies": {
-    "@types/bun": "catalog:",
-    "bumpp": "^10.3.2",
-    "oxfmt": "^0.19.0",
-    "oxlint": "^1.34.0",
-    "turbo": "^2.6.3",
-    "typescript": "catalog:"
-  },
-  "packageManager": "bun@1.3.5",
-  "patchedDependencies": {
-    "plasmo@0.90.5": "patches/plasmo@0.90.5.patch",
-    "xcode@3.0.1": "patches/xcode@3.0.1.patch",
-    "@plasmohq/parcel-runtime@0.25.2": "patches/@plasmohq%2Fparcel-runtime@0.25.2.patch",
-    "@upstash/realtime@1.0.0": "patches/@upstash%2Frealtime@1.0.0.patch"
+    "@cloudflare/workers-types": "5.20261210.1",
+    "@effect/vitest": "4.2.0",
+    "@types/chrome": "0.0.258",
+    "@types/node": "24.10.0",
+    "bumpp": "10.3.2",
+    "jsdom": "31.2.0",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "turbo": "2.11.13",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
   }
 }

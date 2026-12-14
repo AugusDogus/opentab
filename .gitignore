@@ -54,3 +54,10 @@ coverage
 .cache
 tmp
 temp
+.alchemy
+.wrangler
+.dev.vars
+*.p8
+*.jks
+*.p12
+*.mobileprovision
