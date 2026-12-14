@@ -1,0 +1,190 @@
+package sh.opentab
+
+import android.Manifest
+import android.app.Application
+import android.app.NotificationManager
+import android.content.Intent
+import android.net.Uri
+import androidx.core.net.toUri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.SystemBarStyle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.runtime.*
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import org.json.JSONObject
+import java.security.SecureRandom
+
+class MainActivity : ComponentActivity() {
+    private val model by viewModels<Home>()
+    private val settings = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        model.reload(sync = true)
+    }
+    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        model.notifications(it)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+        if (savedInstanceState == null) accept(intent)
+        setContent {
+            OpenTabTheme {
+                Screen(model, signIn = { provider ->
+                    CustomTabsIntent.Builder().build().launchUrl(this, model.login(provider))
+                }, notifications = {
+                    val manager = getSystemService(NotificationManager::class.java)
+                    when {
+                        manager.tabsEnabled() -> model.notifications(true)
+                        Build.VERSION.SDK_INT >= 33 && !manager.areNotificationsEnabled() &&
+                            !model.requestedPermission -> {
+                            model.requestedPermission = true
+                            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        else -> settings.launch(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                    }
+                }, close = { finish() })
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        accept(intent)
+    }
+
+    private fun accept(intent: Intent) {
+        when (intent.action) {
+            Intent.ACTION_SEND -> model.share(intent.getStringExtra(Intent.EXTRA_TEXT), intent.getStringExtra(Intent.EXTRA_SUBJECT))
+            Intent.ACTION_VIEW -> intent.data?.takeIf { it.scheme == "opentab" && it.host == "login" }
+                ?.getQueryParameter("code")?.let(model::exchange)
+        }
+    }
+}
+
+class Home(private val app: Application) : AndroidViewModel(app) {
+    private val api = Api(app)
+    var requestedPermission = false
+    var profile by mutableStateOf<Profile?>(null)
+    var busy by mutableStateOf(false)
+    var message by mutableStateOf<String?>(null)
+    var draft by mutableStateOf<Draft?>(null)
+        private set
+    var receipt by mutableStateOf<String?>(null)
+    val signedIn get() = api.signedIn()
+
+    init { if (signedIn) reload(sync = true) }
+
+    private fun perform(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        message = null
+        viewModelScope.launch {
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SignedOut) {
+                clear()
+                message = e.message
+            } catch (e: Exception) {
+                message = e.message ?: "Could not reach OpenTab. Try again."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun login(provider: String): Uri {
+        val proof = ByteArray(32).also { SecureRandom().nextBytes(it) }.hex()
+        api.verifier = proof
+        return (BuildConfig.SERVER + "/login/").toUri().buildUpon()
+            .appendQueryParameter("platform", "android").appendQueryParameter("provider", provider)
+            .appendQueryParameter("challenge", challenge(proof)).build()
+    }
+
+    fun exchange(code: String) = perform {
+        api.exchange(code)
+        profile = api.profile()
+        syncPush()
+    }
+
+    fun reload(sync: Boolean = false) = perform {
+        profile = api.profile()
+        if (sync) syncPush()
+    }
+
+    private suspend fun syncPush() {
+        if (FirebaseApp.getApps(app).isEmpty()) {
+            message = "This build can send tabs. Receiving requires Firebase configuration."
+            return
+        }
+        val enabled = app.getSystemService(NotificationManager::class.java).tabsEnabled()
+        api.push(if (enabled) FirebaseMessaging.getInstance().token.await() else null)
+        profile = api.profile()
+    }
+
+    fun notifications(granted: Boolean) = perform {
+        syncPush()
+        if (!granted) message = "Allow notifications in Android settings to receive tabs."
+    }
+
+    fun share(text: String?, subject: String?) {
+        draft = webLink(text)?.let { Draft.Shared(it, subject) }
+        message = if (draft == null) "Share text containing a web link." else null
+    }
+
+    fun compose(target: String? = null) {
+        message = null
+        draft = Draft.New(target)
+    }
+
+    fun dismissDraft() {
+        draft = null
+        message = null
+    }
+
+    fun send(url: String, target: String?, close: () -> Unit) = perform {
+        val sending = draft ?: return@perform
+        val title = (sending as? Draft.Shared)?.takeIf { it.url == url }?.title
+        val result = api.request("/v1/send", JSONObject().put("url", url).put("title", title).put("target", target))
+        if (draft !== sending) return@perform
+        val accepted = result.getInt("accepted")
+        val failed = result.getInt("failed")
+        draft = null
+        if (failed > 0) message = "Sent to $accepted. $failed unavailable."
+        else if (sending is Draft.Shared) close()
+        else receipt = if (accepted == 1) "Tab sent to 1 device" else "Tab sent to $accepted devices"
+    }
+
+    fun remove(id: String) = perform {
+        api.request("/v1/remove", JSONObject().put("id", id))
+        if (id == profile?.current) clear() else profile = api.profile()
+    }
+
+    fun deleteAccount() = perform {
+        api.request("/v1/delete-account", JSONObject())
+        clear()
+    }
+
+    private fun clear() {
+        api.clear()
+        app.getSystemService(NotificationManager::class.java).cancelAll()
+        dismissDraft()
+        profile = null
+    }
+}
