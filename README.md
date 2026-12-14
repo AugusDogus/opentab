@@ -1,131 +1,98 @@
-<div align="center">
-    <br/>
-    <p>
-        <img src="apps/extension/assets/icon.png"
-            title="Helium" alt="opentab logo" width="120" />
-        <h1>opentab</h1>
-    </p>
-    <p width="120">
-        Send tabs to your devices instantly.
-    </p>
-    <video width="1460" height="1016" title="opentab" src="https://github.com/user-attachments/assets/60071e12-d41b-4a6e-8a07-7e61c8cceec4"></video>
-</div>
+# OpenTab
 
-## Tech Stack
+Send a web page to another device. In Helium, use the toolbar popup or the page context menu to send to one device or all of them. On Android and iOS, choose OpenTab in the system share sheet. Tap a notification to open the link on a phone.
 
-- [Expo](https://expo.dev/) - React Native framework with SDK 54
-- [Plasmo](https://docs.plasmo.com/) - Browser extension framework
-- [Next.js](https://nextjs.org/) - React framework for the landing page and API routes
-- [tRPC](https://trpc.io/) v11 - Type-safe API layer
-- [Better Auth](https://www.better-auth.com/) - Authentication
-- [Drizzle ORM](https://orm.drizzle.team/) - Database ORM
-- [Turso](https://turso.tech/) - Serverless SQLite database (libSQL)
-- [Turborepo](https://turbo.build/) - Monorepo tooling
-- [TypeScript](https://www.typescriptlang.org/) - Type safety
-- [Tailwind CSS](https://tailwindcss.com/) & [NativeWind](https://www.nativewind.dev/) - Styling
+## Architecture
 
-## Project Structure
+OpenTab follows [Rat Stack](https://ratstack.sh/) with a pnpm and Turborepo workspace.
 
-The monorepo is organized using [Turborepo](https://turborepo.com) and contains:
+- `packages/core` defines the Effect 4 HTTP API, schemas, typed failures and delivery service. Both native clients use the same JSON endpoints as the generated Effect client.
+- `apps/server` contains the Vite site and the Cloudflare Worker API. Better Auth runs sign-in in the system browser. A two-minute, single-use code binds each device to a locally generated verifier. The API stores a hash of the device credential. Sign-out removes that device and account deletion cascades to all devices.
+- `packages/db` contains the Drizzle schema and D1 migration. Each user’s Inbox Durable Object stores pending browser deliveries in SQLite and manages live connections. A send queues one copy per recipient in a transaction, then signals the matching browser sockets. Each browser reads its own queue in arrival order, up to 50 tabs at a time. Acknowledging a tab removes it. Revoking or expiring a device clears its queue. Mobile delivery counts a successful APNs or FCM response as acceptance, not proof of opening.
+- `apps/extension` uses Effect UI, XState with @xstate/effect, and a Manifest V3 module service worker for Helium and Chromium 116 or later.
+- `apps/android` is a Kotlin and Jetpack Compose Material 3 app for Android 8 and later.
+- `apps/ios` is a SwiftUI Liquid Glass app and share extension for iOS 26 and later. They share a Keychain access group.
+- `apps/infra` declares the Worker, static assets, secrets, D1 migrations and Durable Object binding with Alchemy.
 
-```bash
-opentab/
-├── apps/
-│   ├── extension/     # Chrome extension
-│   │   ├─ Plasmo framework
-│   │   ├─ React 19
-│   │   ├─ Tailwind CSS
-│   │   └─ Typesafe API calls using tRPC
-│   ├── native/        # React Native mobile app
-│   │   ├─ Expo SDK 54
-│   │   ├─ React Native using React 19
-│   │   ├─ Navigation using Expo Router
-│   │   ├─ Tailwind using NativeWind
-│   │   └─ Typesafe API calls using tRPC
-│   └── server/        # Next.js app
-│       ├─ Landing page with marketing content
-│       ├─ API routes (tRPC, auth, realtime)
-│       └─ E2E Typesafe API Server & Client
-├── packages/
-│   ├── api/           # tRPC v11 router definition
-│   ├── auth/          # Better Auth configuration
-│   ├── config/        # Shared TypeScript configuration
-│   └── db/            # Drizzle ORM with Turso (libSQL)
+This is a new database and protocol. Old Turso data, Expo tokens, extension sessions and queued tabs are not imported. Install the new clients and sign in again on each device. The previous service used a different database and protocol.
+
+## Run locally
+
+Use Node 24.18 or later and pnpm 11.29.0.
+
+```sh
+pnpm install --frozen-lockfile
+cp apps/server/.env.example apps/server/.dev.vars
+pnpm --filter @opentab/server migrate
+pnpm dev
 ```
 
-## Getting Started
+Set a random Better Auth secret and the OAuth credentials in the ignored variables file. Set BETTER_AUTH_URL to the exact public origin without a trailing slash. Register /api/auth/callback/github, /api/auth/callback/google and /api/auth/callback/apple on that origin with the providers. Use an HTTPS development origin for Apple and the native apps.
 
-### Prerequisites
+The local Worker listens on port 3000. Load apps/extension/build/chrome-mv3-dev as an unpacked extension in Helium. Set OPENTAB_SERVER_URL before building to point the extension at another origin. Production builds default to https://opentab.sh. The Worker serves the built website, so rerun the server build after website edits.
 
-- [Bun](https://bun.sh/) installed
-- [Turso](https://turso.tech/) account and database created
-- iOS/Android device or simulator/emulator (for native app)
+### Browser extension
 
-### 1. Clone and Install
+Load `apps/extension/build/chrome-mv3-prod` after running `pnpm --filter @opentab/extension build`. The popup and page context menu send to one device or all other devices.
 
-```bash
-git clone https://github.com/AugusDogus/opentab
-cd opentab
-bun install
+D1 stores Better Auth identities, sessions, one-time grants, and the device registry. The Worker looks up a hashed device token to find its owner before routing to that user’s Inbox. D1 also enforces push token uniqueness across accounts. Revoking a browser disconnects its tagged sockets, and deleting the account disconnects all its browsers.
+
+The service worker connects at startup and after sign-in. A 20-second WebSocket heartbeat keeps the connection active. The Inbox Durable Object answers automatically, including during hibernation. Deploy the matching Worker before distributing this extension. Older servers close the socket on the first heartbeat.
+
+A disconnect triggers a retry after five seconds. A one-minute alarm can restart a stopped worker while signed in. Chromium can delay alarms, especially during sleep. On reconnect the extension checks for queued tabs and acknowledges each after opening it.
+
+### Android
+
+Use Android Studio, JDK 17 and Android SDK 36. Add the Firebase configuration for sh.opentab at apps/android/app/google-services.json to receive notifications. Builds without this file can still send. Configure the matching Firebase service account and enable FCM HTTP v1 on the server.
+
+```sh
+cd apps/android
+./gradlew testDebugUnitTest lintDebug assembleDebug -PopenTabServer=https://your-development-host
 ```
 
-### 2. Configure Environment Variables
+### iOS
 
-Copy the example env files and fill in your values for each app.
+Open apps/ios/OpenTab.xcodeproj with Xcode 26. Select a team for both targets. Set OPENTAB_SERVER for both to your HTTPS development origin. Enable Push Notifications on sh.opentab and Keychain Sharing for both sh.opentab and sh.opentab.share-extension using the group sh.opentab.shared with your app identifier prefix.
 
-### 3. Push Database Schema
+For Sign in with Apple, set APPLE_CLIENT_ID to the web Services ID and configure APPLE_TEAM_ID, APPLE_KEY_ID and APPLE_PRIVATE_KEY. The Worker signs one-day client secrets automatically. A manually generated APPLE_CLIENT_SECRET is supported when the signing key is absent.
 
-```bash
-bun db:push
+Configure the APNs signing key, key ID and team ID on the Worker. Set APNS_ENVIRONMENT to development for sandbox builds or production for distribution builds. Supply private keys in PKCS#8 PEM format with real newlines or escaped newline sequences.
+
+## Production
+
+The `opentab-api` Cloudflare Worker serves the Vite build from Workers Static Assets. Requests to `/api/*`, `/v1/*` and `/health` go directly to Worker code. Keep `https://opentab.sh` as the origin for sign-in, OAuth callbacks and cookies. The extension also uses `https://opentab-api.augusdogus.workers.dev` for delivery and WebSockets.
+
+Cloudflare hosts DNS for `opentab.sh`. Keep the apex and `www` records proxied. The apex Worker route handles all paths and a Cloudflare Page Rule redirects `www` to the apex. Both records use the reserved address `192.0.2.1` because there is no origin server. Vercel remains the domain registrar.
+
+Use [the production Wrangler configuration](apps/server/wrangler.production.jsonc) to deploy the website and API together. Worker secrets are managed on Cloudflare. The original `opentab` Worker and the Alchemy stack are separate resources.
+
+```sh
+pnpm check
+pnpm --filter @opentab/server exec wrangler deploy --config wrangler.production.jsonc --dry-run
 ```
 
-### 4. Start Development
+Remove `--dry-run` to publish. Verify the home page, `/health`, all three sign-in redirects and browser delivery. To roll back, redeploy the last working version of `opentab-api` that includes both the Worker and its assets. The previous app still uses its original Turso database.
 
-```bash
-# Start all apps
-bun dev
+## Staging
 
-# Or start specific apps
-bun dev:extension      # Chrome extension
-bun dev:native         # Expo app
-bun dev:server         # API server
+Use `https://opentab-staging.augusdogus.workers.dev` as the proposed staging origin. The Alchemy staging stack names its Worker `opentab-staging` and provisions separate D1 and Inbox storage. Keep its resources separate from production.
+
+1. Set BETTER_AUTH_URL to the staging origin. Generate a separate BETTER_AUTH_SECRET. Configure the three callback URLs above in the staging OAuth clients.
+2. Supply the FCM service account and APNs signing key listed in [the Worker configuration](apps/server/.env.example). Use the production APNs endpoint for ad hoc iOS builds. Expo-managed push credentials alone cannot authenticate the Worker.
+3. Build the site with `pnpm --filter @opentab/server build`, then run `pnpm --filter @opentab/infra plan --stage staging`. Verify the account, origin and isolated resources before running `pnpm --filter @opentab/infra deploy --stage staging`.
+4. Check `/health` and each OAuth callback. Point all three clients at the same origin. Send tabs in both directions, restart the browser with tabs queued, and confirm sign-out revokes access.
+
+## Verify and release
+
+```sh
+pnpm check
+pnpm build
 ```
 
-### 5. Load the Extension
+Tests run locally with a simulated OAuth provider, Miniflare, temporary D1 storage and a mocked extension API. The server build uses Wrangler dry-run. Neither command deploys resources.
 
-For the Chrome extension, load `apps/extension/build/chrome-mv2-dev` as an unpacked extension.
+To preview a separate Alchemy stack, build the site, configure a Cloudflare profile in Alchemy, provide the variables from apps/server/.env.example in the process environment, then run `pnpm --filter @opentab/infra plan`. Alchemy manages the remote schema. Serve the Worker at the same origin as BETTER_AUTH_URL.
 
-> **Note:** This extension uses Manifest V2 with SSE for real-time tab delivery, targeting Helium browser. See [why MV2](#why-manifest-v2) below.
+The tag workflow builds the extension, a signed Android APK and an ad hoc iOS IPA. Set OPENTAB_SERVER_URL in GitHub repository variables. Configure the signing secrets listed in .github/workflows/release.yml, including both iOS provisioning profiles and the original Android signing key for upgrades. CI takes the release version from apps/extension/package.json. Manual workflow runs build artifacts only. Provide EXTENSION_PRIVATE_KEY_BASE64 to keep the same extension ID across signed CRX updates. Without it, the workflow packages the ZIP only.
 
-## Available Scripts
-
-```bash
-# Development
-bun dev                # Start all apps in parallel
-bun dev:extension      # Start Chrome extension
-bun dev:native         # Start Expo app
-bun dev:server         # Start API server
-
-# Database
-bun db:push            # Push schema changes to Turso
-bun db:generate        # Generate migrations
-bun db:migrate         # Run migrations
-bun db:studio          # Open Drizzle Studio
-
-# Linting & Formatting
-bun lint               # Run oxlint and oxfmt
-bun typecheck          # Run TypeScript checks
-
-# Building
-bun build              # Build all packages
-```
-
-## Why Manifest V2?
-
-The browser extension uses **Manifest V2** with a persistent background page to enable real-time tab delivery via Server-Sent Events (SSE). This is necessary because:
-
-1. **Helium browser** (the target browser) doesn't support Google's FCM/Web Push
-2. **Manifest V3** service workers have a 30-second idle timeout and 5-minute connection limit, making SSE unreliable
-3. **MV2's persistent background page** keeps the SSE connection alive indefinitely
-
-If you're using Chrome, the built-in "Send to your devices" feature is a better option.
+Before cutover, confirm the production origin, OAuth redirects and push environments, then repeat the staging checks with release builds. Keep the old deployment and its data available for rollback. Switch traffic only after verification and approval.
