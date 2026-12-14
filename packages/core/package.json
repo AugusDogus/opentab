@@ -1,0 +1,11 @@
+{
+  "name": "@opentab/core",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "effect": "catalog:"
+  }
+}
