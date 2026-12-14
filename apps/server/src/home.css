@@ -1,0 +1,247 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(white, #0a0a0a);
+  --border: light-dark(#e5e5e5, #262626);
+  --accent: light-dark(#f5f5f5, #262626);
+  background: var(--paper);
+  color: light-dark(#0a0a0a, #fafafa);
+  font:
+    1rem/1.5 Geist,
+    "Geist Fallback",
+    system-ui,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+* {
+  box-sizing: border-box;
+}
+body,
+main,
+section {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3rem;
+}
+body {
+  margin: 0;
+  padding: 8rem 1rem 0;
+}
+a,
+button {
+  color: inherit;
+}
+a {
+  text-decoration: none;
+}
+header {
+  width: 100%;
+}
+header > div {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 1;
+  padding: 1rem 0.5rem 0;
+}
+nav,
+.brand,
+#links,
+.downloads,
+.downloads a,
+footer {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.5rem;
+}
+nav {
+  margin: auto;
+  max-width: 72rem;
+  padding: 0.75rem 1.5rem;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  transition: 0.3s;
+}
+.scrolled nav {
+  max-width: 56rem;
+  border-radius: 1rem;
+  background: light-dark(#ffffff80, #ffffff0d);
+  backdrop-filter: blur(16px);
+}
+.brand {
+  font-size: 1.125rem;
+  font-weight: 600;
+  opacity: 0.8;
+}
+.brand:hover {
+  opacity: 1;
+}
+nav button {
+  display: flex;
+  margin: -0.625rem -1rem -0.625rem 0;
+  padding: 0.625rem;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+nav button[aria-expanded="false"] path:last-child,
+nav button[aria-expanded="true"] path:first-child {
+  display: none;
+}
+#links {
+  padding-right: 2rem;
+}
+#links a {
+  display: flex;
+  width: 1rem;
+  color: light-dark(#171717, #fafafa);
+}
+#links a:hover {
+  opacity: 0.8;
+}
+main {
+  width: 100%;
+}
+section {
+  text-align: center;
+  width: 100%;
+  padding-inline: 1rem;
+}
+h1,
+p {
+  margin: 0;
+  font-weight: 400;
+  line-height: 1.25;
+}
+h1 {
+  font-size: 2.25rem;
+  max-width: 32rem;
+}
+p {
+  max-width: 20rem;
+  text-wrap: pretty;
+}
+.downloads {
+  gap: 1rem;
+}
+.downloads a,
+figure {
+  border-radius: 0.75rem;
+  border: 1px solid var(--border);
+}
+.downloads a {
+  background: color-mix(in oklab, var(--paper) 50%, transparent);
+  backdrop-filter: blur(8px);
+  padding: 0.75rem 1.5rem;
+  font-weight: 500;
+  transition: background 0.15s;
+}
+.downloads svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+.downloads a:hover {
+  background: var(--accent);
+}
+figure {
+  width: min(100%, 56rem);
+  margin: 0;
+  padding: 0.5rem;
+  background: #f9fafb0d;
+  backdrop-filter: blur(4px);
+}
+video {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 0.5rem;
+}
+footer {
+  padding: 1.5rem 0;
+  color: light-dark(#737373, #a3a3a3);
+}
+footer strong,
+footer a {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+footer strong {
+  font-weight: 600;
+}
+footer a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  section,
+  figure {
+    animation: enter var(--spring, 1.5s ease-out) backwards;
+  }
+  figure {
+    animation-delay: 0.25s;
+  }
+  @keyframes enter {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+  }
+}
+@media (min-width: 64rem) {
+  nav {
+    padding: 1rem 3rem;
+  }
+  .scrolled nav {
+    padding-inline: 1.25rem;
+  }
+  nav button {
+    display: none;
+  }
+}
+@media (width < 64rem) {
+  #links {
+    width: 100%;
+    margin-block: 1.5rem;
+    padding: 1.5rem;
+    border: 1px solid var(--border);
+    border-radius: 1.5rem;
+    background: var(--paper);
+    box-shadow: 0 25px 50px -12px #0002;
+  }
+  nav button[aria-expanded="false"] + #links {
+    display: none;
+  }
+}
+@media (width < 48rem) {
+  p {
+    margin-top: -1rem;
+  }
+  footer a {
+    font-size: 0.75rem;
+    line-height: 1rem;
+  }
+}
+@media (min-width: 48rem) {
+  body,
+  main {
+    gap: 4rem;
+  }
+  h1 {
+    font-size: 3rem;
+  }
+  footer {
+    padding-block: 2rem;
+  }
+}
+@media (width < 40rem) {
+  p {
+    font-size: 0.875rem;
+  }
+  .downloads {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  footer {
+    padding-block: 2.5rem;
+  }
+}

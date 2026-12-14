@@ -1,0 +1,87 @@
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#18263c, #eef5ff);
+  --paper: light-dark(#f7faff, #111926);
+  --muted: light-dark(#485d77, #b4c7de);
+  --accent: light-dark(#2855ca, #b0caff);
+  font:
+    17px/1.6 system-ui,
+    sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: auto;
+  width: min(1220px, 90%);
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+}
+header,
+footer,
+header a {
+  display: flex;
+  align-items: center;
+  gap: 1.2rem;
+}
+header,
+footer {
+  padding: 1.8rem 0;
+  font-size: 0.9rem;
+}
+header a:first-child {
+  margin-right: auto;
+  font-size: 1.28rem;
+  font-weight: 700;
+  letter-spacing: -0.055em;
+  gap: 0.55rem;
+}
+img {
+  border-radius: 28%;
+}
+a {
+  color: inherit;
+  text-underline-offset: 4px;
+}
+header a {
+  text-decoration: none;
+}
+a:hover {
+  color: var(--accent);
+}
+main {
+  width: min(70ch, 100%);
+  margin: 3rem auto;
+  flex: 1;
+}
+p,
+li,
+footer {
+  color: var(--muted);
+}
+h1,
+h2,
+h3 {
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+}
+h2 {
+  margin-top: 2em;
+}
+footer label {
+  margin-left: auto;
+}
+select {
+  font: inherit;
+  border: 0;
+  color: inherit;
+  background: var(--paper);
+}
+@media (max-width: 900px) {
+  footer {
+    gap: 0.65rem;
+  }
+}

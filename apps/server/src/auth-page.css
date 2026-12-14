@@ -1,0 +1,73 @@
+:root {
+  color-scheme: light dark;
+  font:
+    1rem/1.5 "Geist Mono",
+    "Geist Mono Fallback",
+    monospace;
+  color: light-dark(#0a0a0a, #fafafa);
+  background: light-dark(white, #0a0a0a);
+  -webkit-font-smoothing: antialiased;
+}
+body {
+  margin: 0;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  text-align: center;
+}
+main {
+  padding: 2rem;
+}
+.check {
+  font-size: 2.25rem;
+  line-height: 2.5rem;
+  color: lab(75.0771% -60.7313 19.4147);
+}
+h1 {
+  margin: 0.5rem 0;
+  font-size: 1.125rem;
+  line-height: 1.75rem;
+  font-weight: 500;
+}
+p {
+  max-width: 48ch;
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: lab(48.496% 0 0);
+  overflow-wrap: anywhere;
+}
+.countdown,
+footer {
+  font-size: 0.75rem;
+  line-height: 1rem;
+}
+.countdown {
+  margin-top: 1.5rem;
+  color: lab(34.924% 0 0);
+}
+footer {
+  position: fixed;
+  bottom: 2rem;
+  color: lab(27.036% 0 0);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+main button {
+  margin-top: 1.5rem;
+  font: inherit;
+  font-size: 0.875rem;
+  color: inherit;
+  background: light-dark(#fafafa, #171717);
+  padding: 0.75rem 1rem;
+  border: 1px solid light-dark(#e5e5e5, #262626);
+  border-radius: 0.25rem;
+  cursor: pointer;
+}
+main button:hover {
+  border-color: currentColor;
+}
+main button:disabled {
+  cursor: wait;
+  opacity: 0.5;
+}
