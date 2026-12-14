@@ -1,0 +1,57 @@
+name: Deploy OpenTab to Cloudflare
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opentab-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: cloudflare-production
+      url: https://opentab.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - name: Confirm this commit is still on top of main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          test "$head" = "$GITHUB_SHA" || { echo "A newer commit is on main. Skipping deployment."; exit 1; }
+      - name: Publish the Worker and static assets
+        working-directory: apps/server
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          tag="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          pnpm exec wrangler versions upload --config wrangler.production.jsonc --tag "$tag" --message "$GITHUB_SHA"
+          pnpm exec wrangler versions deploy --config wrangler.production.jsonc --version-tag "$tag@100" --yes
+      - name: Verify production
+        run: |
+          for attempt in {1..12}; do
+            if curl -fsS --max-time 10 https://opentab.sh/health | jq -e '.ok == true' &&
+              curl -fsS --max-time 10 https://opentab.sh/ | cmp -s - apps/server/dist/index.html; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Production health or homepage did not match the build."
+          exit 1

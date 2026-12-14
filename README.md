@@ -64,14 +64,16 @@ The `opentab-api` Cloudflare Worker serves the Vite build from Workers Static As
 
 Cloudflare hosts DNS for `opentab.sh`. Keep the apex and `www` records proxied. The apex Worker route handles all paths and a Cloudflare Page Rule redirects `www` to the apex. Both records use the reserved address `192.0.2.1` because there is no origin server. Vercel remains the domain registrar.
 
-Use [the production Wrangler configuration](apps/server/wrangler.production.jsonc) to deploy the website and API together. Worker secrets are managed on Cloudflare. The original `opentab` Worker and the Alchemy stack are separate resources.
+Every push to `main` runs [the deployment workflow](.github/workflows/deploy.yml). It runs `pnpm check`, publishes the Worker and website together, then verifies the production health endpoint and homepage. The GitHub environment `cloudflare-production` is restricted to `main` and supplies `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. The token needs Workers Scripts Write for the hosting account. Application secrets stay on Cloudflare.
+
+The workflow uses Wrangler versions and [the production configuration](apps/server/wrangler.production.jsonc). Manage routes, DNS, and database migrations separately. The original `opentab` Worker and Alchemy stack are separate resources. To check a build locally, run
 
 ```sh
 pnpm check
 pnpm --filter @opentab/server exec wrangler deploy --config wrangler.production.jsonc --dry-run
 ```
 
-Remove `--dry-run` to publish. Verify the home page, `/health`, all three sign-in redirects and browser delivery. To roll back, redeploy the last working version of `opentab-api` that includes both the Worker and its assets. The previous app still uses its original Turso database.
+For authentication changes, verify all three sign-in redirects and browser delivery. To roll back, redeploy the last working version of `opentab-api` that includes both the Worker and its assets. Revert the offending change on `main` before the next deployment.
 
 ## Staging
 
