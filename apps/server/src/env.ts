@@ -1,29 +1,27 @@
-import { createEnv } from "@t3-oss/env-nextjs";
-import { z } from "zod";
+import type { Inbox } from "./inbox";
+import { drizzle } from "drizzle-orm/d1";
 
-export const env = createEnv({
-  server: {
-    DATABASE_URL: z.string().min(1),
-    DATABASE_AUTH_TOKEN: z.string().optional(),
-    BETTER_AUTH_SECRET: z.string().min(1),
-    BETTER_AUTH_URL: z.url().optional(),
-    GITHUB_CLIENT_ID: z.string().min(1),
-    GITHUB_CLIENT_SECRET: z.string().min(1),
-    APPLE_CLIENT_ID: z.string().min(1),
-    APPLE_CLIENT_SECRET: z.string().min(1),
-    APPLE_APP_BUNDLE_IDENTIFIER: z.string(),
-    GOOGLE_CLIENT_ID: z.string().min(1),
-    GOOGLE_CLIENT_SECRET: z.string().min(1),
-    CHROME_EXTENSION_ID: z.string().optional(),
-    // Upstash Redis for real-time pub/sub
-    UPSTASH_REDIS_REST_URL: z.url().optional(),
-    UPSTASH_REDIS_REST_TOKEN: z.string().optional(),
-    // Vercel system env vars
-    VERCEL_ENV: z.enum(["development", "preview", "production"]).optional(),
-    VERCEL_URL: z.string().optional(),
-    VERCEL_PROJECT_PRODUCTION_URL: z.string().optional(),
-  },
-  client: {},
-  experimental__runtimeEnv: {},
-  skipValidation: !!process.env.CI,
-});
+export interface Env {
+  DB: D1Database;
+  INBOX: DurableObjectNamespace<Inbox>;
+  BETTER_AUTH_URL: string;
+  BETTER_AUTH_SECRET: string;
+  GITHUB_CLIENT_ID?: string;
+  GITHUB_CLIENT_SECRET?: string;
+  APPLE_CLIENT_ID?: string;
+  APPLE_CLIENT_SECRET?: string;
+  APPLE_TEAM_ID?: string;
+  APPLE_KEY_ID?: string;
+  APPLE_PRIVATE_KEY?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  FCM_PROJECT_ID: string;
+  FCM_CLIENT_EMAIL: string;
+  FCM_PRIVATE_KEY: string;
+  APNS_TEAM_ID?: string;
+  APNS_KEY_ID?: string;
+  APNS_PRIVATE_KEY?: string;
+  APNS_ENVIRONMENT?: string;
+}
+
+export const database = (env: Env) => drizzle(env.DB);

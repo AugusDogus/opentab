@@ -1,6 +1,0 @@
-{
-  "framework": "nextjs",
-  "installCommand": "cd ../.. && bun install",
-  "buildCommand": "cd ../.. && turbo build --filter=@opentab/server",
-  "ignoreCommand": "bunx turbo-ignore @opentab/server"
-}

@@ -1,0 +1,140 @@
+import { and, eq, gt } from "drizzle-orm";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder } from "effect/http-api";
+import { HttpRouter, HttpServer } from "effect/http";
+import { Api, Problem, SignedOut, Unavailable } from "@opentab/core/api";
+import { DeliveryService, send } from "@opentab/core/delivery";
+import { device, user } from "@opentab/db";
+import { authorize, digest } from "./auth";
+import { database, type Env } from "./env";
+import { appleConfigured, notify } from "./push";
+
+export { Inbox } from "./inbox";
+
+const failed = () => new Unavailable({ message: "OpenTab is unavailable. Please try again." });
+const query = <A>(run: () => Promise<A>) => Effect.tryPromise({ try: run, catch: failed });
+
+async function authenticated(request: Request, env: Env) {
+  const db = database(env);
+  const socket =
+    new URL(request.url).pathname === "/v1/live" && request.headers.get("upgrade") === "websocket";
+  const token = socket
+    ? request.headers.get("sec-websocket-protocol")?.match(/^opentab,\s*([a-f0-9-]+)$/)?.[1]
+    : request.headers.get("authorization")?.match(/^Bearer ([a-f0-9-]+)$/)?.[1];
+  const [current] = token
+    ? await db
+        .select({ id: device.id, owner: device.userId, name: user.name, platform: device.platform })
+        .from(device)
+        .innerJoin(user, eq(user.id, device.userId))
+        .where(and(eq(device.tokenHash, await digest(token)), gt(device.expiresAt, Date.now())))
+    : [];
+  if (!current)
+    return Response.json(new SignedOut({ message: "Sign in to OpenTab again." }), { status: 401 });
+  const inbox = () => env.INBOX.getByName(current.owner);
+  if (socket && current.platform === "browser")
+    return inbox().fetch("https://inbox/", {
+      headers: { Upgrade: "websocket", "X-Device-Id": current.id },
+    });
+  const devices = query(() =>
+    db
+      .select({
+        id: device.id,
+        name: device.name,
+        platform: device.platform,
+        pushToken: device.pushToken,
+      })
+      .from(device)
+      .where(and(eq(device.userId, current.owner), gt(device.expiresAt, Date.now()))),
+  );
+  const service = Layer.succeed(DeliveryService, {
+    destinations: devices,
+    notify: notify(env),
+    enqueue: (targets, tab) => query(() => inbox().enqueue(current.owner, targets, tab)),
+  });
+  const ok = { ok: true };
+  const handlers = HttpApiBuilder.group(Api, "tabs", (h) =>
+    h
+      .handle("profile", () =>
+        Effect.map(devices, (rows) => ({
+          name: current.name,
+          current: current.id,
+          devices: rows.map(({ pushToken, ...d }) => ({
+            ...d,
+            available:
+              d.platform === "browser" ||
+              (!!pushToken && (d.platform !== "ios" || appleConfigured(env))),
+          })),
+        })),
+      )
+      .handle("push", ({ payload }) => {
+        if (
+          current.platform === "browser" ||
+          (current.platform === "ios" && payload.token && !/^[a-f0-9]+$/.test(payload.token))
+        )
+          return Effect.fail(new Problem({ message: "Invalid notification token." }));
+        return query(async () => {
+          const update = db
+            .update(device)
+            .set({ pushToken: payload.token })
+            .where(eq(device.id, current.id));
+          if (payload.token)
+            await db.batch([
+              db.update(device).set({ pushToken: null }).where(eq(device.pushToken, payload.token)),
+              update,
+            ]);
+          else await update;
+          return ok;
+        });
+      })
+      .handle("remove", ({ payload }) =>
+        query(() => inbox().remove(current.owner, payload.id)).pipe(
+          Effect.flatMap((removed) =>
+            removed
+              ? Effect.succeed(ok)
+              : Effect.fail(new Problem({ message: "Device not found. Refresh the list." })),
+          ),
+        ),
+      )
+      .handle("deleteAccount", () =>
+        query(async () => {
+          await inbox().deleteAccount(current.owner);
+          return ok;
+        }),
+      )
+      .handle("send", ({ payload }) => send(current.id, payload).pipe(Effect.provide(service)))
+      .handle("pending", () => query(() => inbox().pending(current.id)))
+      .handle("ack", ({ payload }) =>
+        query(async () => {
+          await inbox().ack(current.id, payload.id);
+          return ok;
+        }),
+      ),
+  );
+  const app = HttpRouter.toWebHandler(
+    HttpApiBuilder.layer(Api).pipe(
+      Layer.provide(handlers),
+      Layer.provide(HttpServer.layerServices),
+    ),
+    { disableLogger: true },
+  );
+  try {
+    return await app.handler(request);
+  } finally {
+    await app.dispose();
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env) {
+    const path = new URL(request.url).pathname;
+    try {
+      if (path === "/health") return Response.json({ ok: true });
+      if (path.startsWith("/api/")) return await authorize(request, env);
+      if (path.startsWith("/v1/")) return await authenticated(request, env);
+      return new Response("Page not found", { status: 404 });
+    } catch {
+      console.error("OpenTab request failed", request.method, path);
+      return Response.json(failed(), { status: 503 });
+    }
+  },
+};

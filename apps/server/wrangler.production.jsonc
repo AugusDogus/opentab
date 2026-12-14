@@ -1,0 +1,26 @@
+{
+  "name": "opentab-api",
+  "main": "src/worker.ts",
+  "workers_dev": true,
+  "routes": [{ "pattern": "opentab.sh/*", "zone_name": "opentab.sh" }],
+  "preview_urls": false,
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "minify": true,
+  "assets": {
+    "directory": "dist",
+    "html_handling": "force-trailing-slash",
+    "run_worker_first": ["/api/*", "/v1/*", "/health"],
+  },
+  "vars": { "BETTER_AUTH_URL": "https://opentab.sh" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "opentab-production",
+      "database_id": "dc0490cc-9982-4773-a7ec-e380f02ef455",
+      "migrations_dir": "../../packages/db/migrations",
+    },
+  ],
+  "durable_objects": { "bindings": [{ "name": "INBOX", "class_name": "Inbox" }] },
+  "exports": { "Inbox": { "type": "durable-object", "storage": "sqlite" } },
+}

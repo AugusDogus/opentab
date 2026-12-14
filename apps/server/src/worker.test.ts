@@ -1,0 +1,388 @@
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { Response as WorkerResponse, Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { Schema } from "effect";
+import { jwtVerify } from "jose";
+import { Profile, Tab } from "@opentab/core/api";
+
+const notifications: unknown[] = [];
+const appleKey = generateKeyPairSync("ec", { namedCurve: "P-256" });
+let appleSecret: string | null = null;
+const runtime = new Miniflare(
+  convertV4MiniflareOptions({
+    modules: true,
+    scriptPath: fileURLToPath(new URL("../build/worker.js", import.meta.url)),
+    compatibilityDate: "2026-10-01",
+    compatibilityFlags: ["nodejs_compat"],
+    d1Databases: ["DB"],
+    durableObjects: { INBOX: { className: "Inbox", useSQLite: true } },
+    bindings: {
+      BETTER_AUTH_URL: "https://test.local",
+      BETTER_AUTH_SECRET: randomUUID(),
+      GITHUB_CLIENT_ID: "fixture",
+      GITHUB_CLIENT_SECRET: "fixture",
+      APPLE_CLIENT_ID: "test.web",
+      APPLE_TEAM_ID: "test-team",
+      APPLE_KEY_ID: "sign-in",
+      APPLE_PRIVATE_KEY: appleKey.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      APNS_ENVIRONMENT: "development",
+      APNS_TEAM_ID: "test",
+      APNS_KEY_ID: "test",
+      APNS_PRIVATE_KEY: generateKeyPairSync("ec", { namedCurve: "P-256" })
+        .privateKey.export({ type: "pkcs8", format: "pem" })
+        .toString(),
+      FCM_PROJECT_ID: "test",
+      FCM_CLIENT_EMAIL: "push@example.org",
+      FCM_PRIVATE_KEY: generateKeyPairSync("rsa", { modulusLength: 2048 })
+        .privateKey.export({ type: "pkcs8", format: "pem" })
+        .toString(),
+    },
+    async outboundService(request) {
+      switch (request.url) {
+        case "https://appleid.apple.com/auth/token":
+          appleSecret = new URLSearchParams(await request.text()).get("client_secret");
+          return WorkerResponse.json({ error: "invalid_grant" }, { status: 400 });
+        case "https://github.com/login/oauth/access_token":
+          return WorkerResponse.json({ access_token: "mock", token_type: "bearer" });
+        case "https://api.github.com/user":
+          return WorkerResponse.json({ id: 42, login: "sample", email: "sample@example.org" });
+        case "https://api.github.com/user/emails":
+          return WorkerResponse.json([
+            { email: "sample@example.org", verified: true, primary: true },
+          ]);
+        case "https://oauth2.googleapis.com/token":
+          return WorkerResponse.json({ access_token: "push" });
+        case "https://fcm.googleapis.com/v1/projects/test/messages:send":
+        case "https://api.sandbox.push.apple.com/3/device/abc123":
+          notifications.push(await request.json());
+          return WorkerResponse.json({});
+        default:
+          throw new Error("Unexpected outbound request");
+      }
+    },
+  }),
+);
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+const call = (path: string, token: string, body?: Record<string, unknown>) =>
+  runtime.dispatchFetch("https://test.local" + path, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: "Bearer " + token, "content-type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+const getProfile = async (token: string) =>
+  Schema.decodeUnknownSync(Profile)(await (await call("/v1/profile", token)).json());
+const pending = async (token: string) =>
+  Schema.decodeUnknownSync(Schema.Array(Tab))(await (await call("/v1/pending", token)).json());
+
+beforeAll(async () => {
+  const db = await runtime.getD1Database("DB");
+  const migration = readFileSync(
+    new URL("../../../packages/db/migrations/0000_opentab.sql", import.meta.url),
+    "utf8",
+  );
+  for (const sql of migration.split("--> statement-breakpoint")) await db.prepare(sql.trim()).run();
+  for (const id of ["alice", "bob", "push", "routing", "neighbor", "offline"]) {
+    await db
+      .prepare("INSERT INTO user(id,name,email) VALUES (?,?,?)")
+      .bind(id, id, id + "@example.org")
+      .run();
+  }
+});
+afterAll(() => runtime.dispose());
+
+async function register(user: string, platform: string) {
+  const db = await runtime.getD1Database("DB");
+  const code = randomUUID();
+  const verifier = hash(randomUUID());
+  await db
+    .prepare("INSERT INTO grant(code,user_id,challenge,platform,expires_at) VALUES (?,?,?,?,?)")
+    .bind(code, user, hash(verifier), platform, Date.now() + 60000)
+    .run();
+  const exchange = (proof: string) =>
+    call("/api/exchange", "", { code, verifier: proof, name: platform });
+  expect((await exchange(hash("wrong"))).status).toBe(400);
+  const response = await exchange(verifier);
+  expect(response.status).toBe(200);
+  expect((await exchange(verifier)).status).toBe(400);
+  return Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }))(await response.json())
+    .token;
+}
+
+it("requires a device credential and prevents sign-in without a browser session", async () => {
+  expect((await call("/v1/profile", "bad")).status).toBe(401);
+  const response = await runtime.dispatchFetch("https://test.local/api/grant", {
+    method: "POST",
+    headers: { origin: "https://test.local", "content-type": "application/json" },
+    body: JSON.stringify({ platform: "browser", challenge: hash("proof") }),
+  });
+  expect(response.status).toBe(400);
+});
+
+it("keeps pending tabs scoped to the recipient and revokes removed devices", async () => {
+  const phone = await register("alice", "android");
+  const browser = await register("alice", "browser");
+  const other = await register("bob", "browser");
+  const { current } = await getProfile(browser);
+  const foreign = (await getProfile(other)).current;
+  const url = "https://example.org/read";
+  expect((await getProfile(phone)).devices).toHaveLength(2);
+  expect((await call("/v1/remove", phone, { id: foreign })).status).toBe(400);
+  expect((await call("/v1/send", phone, { target: foreign, url })).status).toBe(400);
+  expect((await call("/v1/send", browser, { target: current, url })).status).toBe(400);
+  expect((await call("/v1/send", phone, { url: "javascript:alert(1)" })).status).toBe(400);
+  expect(
+    await (await call("/v1/send", phone, { url, title: "Read", target: current })).json(),
+  ).toEqual({ accepted: 1, failed: 0 });
+  expect(await pending(other)).toEqual([]);
+  const [received] = await pending(browser);
+  expect(received).toMatchObject({ url, title: "Read" });
+  const id = received?.id;
+  await call("/v1/ack", phone, { id });
+  expect(await pending(browser)).toHaveLength(1);
+  await call("/v1/ack", browser, { id });
+  expect(await pending(browser)).toEqual([]);
+  expect((await call("/v1/remove", phone, { id: current })).status).toBe(200);
+  expect((await call("/v1/profile", browser)).status).toBe(401);
+  expect((await call("/v1/delete-account", phone, {})).status).toBe(200);
+  expect((await call("/v1/profile", phone)).status).toBe(401);
+  expect((await getProfile(other)).devices).toHaveLength(1);
+});
+
+it("drains an offline browser in FIFO batches without a D1 queue", async () => {
+  const db = await runtime.getD1Database("DB");
+  expect(
+    await db.prepare("SELECT name FROM sqlite_master WHERE name = 'pending_tab'").first(),
+  ).toBeNull();
+  const sender = await register("offline", "ios");
+  const receiver = await register("offline", "browser");
+  const urls = Array.from({ length: 51 }, (_, index) => "https://example.org/" + index);
+  for (const url of urls) expect((await call("/v1/send", sender, { url })).status).toBe(200);
+  const socket = await connectBrowser(receiver);
+  try {
+    const batch = await pending(receiver);
+    expect(batch.map((tab) => tab.url)).toEqual(urls.slice(0, 50));
+    expect(await pending(receiver)).toEqual(batch);
+    for (const { id } of batch) expect((await call("/v1/ack", receiver, { id })).status).toBe(200);
+    expect((await pending(receiver)).map((tab) => tab.url)).toEqual(urls.slice(50));
+  } finally {
+    socket.close();
+  }
+});
+
+async function connectBrowser(target: string) {
+  const url = new URL("/v1/live", await runtime.ready);
+  url.protocol = "ws:";
+  const socket = new WebSocket(url, ["opentab", target]);
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener("open", () => resolve(), { once: true });
+    socket.addEventListener("error", reject, { once: true });
+  });
+  return socket;
+}
+
+it("routes within one account and closes only revoked sockets", async () => {
+  const sender = await register("routing", "browser");
+  const first = await register("routing", "browser");
+  const second = await register("routing", "browser");
+  const neighbor = await register("neighbor", "browser");
+  const firstId = (await getProfile(first)).current;
+  const listen = async (token: string) => {
+    const socket = await connectBrowser(token);
+    const messages: unknown[] = [];
+    socket.addEventListener("message", (event) => messages.push(event.data));
+    return { socket, messages };
+  };
+  const source = await listen(sender);
+  const a = await listen(first);
+  const b = await listen(second);
+  const other = await listen(neighbor);
+  const url = "https://example.org/page";
+  try {
+    expect((await call("/v1/send", sender, { url, target: firstId })).status).toBe(200);
+    await vi.waitFor(() => expect(a.messages).toEqual(["pending"]));
+    expect(await pending(second)).toEqual([]);
+    expect(await (await call("/v1/send", sender, { url })).json()).toEqual({
+      accepted: 2,
+      failed: 0,
+    });
+    await vi.waitFor(() => expect(b.messages).toEqual(["pending"]));
+    await vi.waitFor(() => expect(a.messages).toEqual(["pending", "pending"]));
+    expect(source.messages).toEqual([]);
+    expect(other.messages).toEqual([]);
+    const firstQueue = await pending(first);
+    const secondQueue = await pending(second);
+    expect(firstQueue).toHaveLength(2);
+    expect(secondQueue).toHaveLength(1);
+    const id = secondQueue[0]?.id;
+    expect(id).toBeDefined();
+    expect(firstQueue.map((tab) => tab.id)).not.toContain(id);
+    expect((await call("/v1/ack", first, { id })).status).toBe(200);
+    expect(await pending(second)).toEqual(secondQueue);
+    expect((await call("/v1/ack", second, { id })).status).toBe(200);
+    expect(await pending(second)).toEqual([]);
+    expect(await pending(first)).toEqual(firstQueue);
+    expect((await call("/v1/remove", sender, { id: firstId })).status).toBe(200);
+    await vi.waitFor(() => expect(a.socket.readyState).toBeGreaterThanOrEqual(WebSocket.CLOSING));
+    expect(source.socket.readyState).toBe(WebSocket.OPEN);
+    expect(b.socket.readyState).toBe(WebSocket.OPEN);
+    expect((await call("/v1/send", sender, { url })).status).toBe(200);
+    await vi.waitFor(() => expect(b.messages).toEqual(["pending", "pending"]));
+    expect((await call("/v1/delete-account", sender, {})).status).toBe(200);
+    await vi.waitFor(() => {
+      expect(source.socket.readyState).toBeGreaterThanOrEqual(WebSocket.CLOSING);
+      expect(b.socket.readyState).toBeGreaterThanOrEqual(WebSocket.CLOSING);
+    });
+    other.socket.send("ping");
+    await vi.waitFor(() => expect(other.messages).toEqual(["pong"]));
+  } finally {
+    for (const entry of [source, a, b, other]) entry.socket.close();
+  }
+});
+
+it("signals an online browser without putting links on the socket", async () => {
+  const source = await register("bob", "ios");
+  const target = await register("bob", "browser");
+  const socket = await connectBrowser(target);
+  try {
+    const pong = new Promise((resolve) =>
+      socket.addEventListener("message", (event) => resolve(event.data), { once: true }),
+    );
+    socket.send("ping");
+    expect(await pong).toBe("pong");
+    const wake = new Promise((resolve) =>
+      socket.addEventListener("message", (event) => resolve(event.data), { once: true }),
+    );
+    const response = await call("/v1/send", source, {
+      url: "https://example.org/",
+      target: (await getProfile(target)).current,
+    });
+    expect(response.status).toBe(200);
+    expect(await wake).toBe("pending");
+    expect(await pending(target)).toHaveLength(1);
+  } finally {
+    socket.close();
+  }
+});
+
+it("does not redirect users to a provider without credentials", async () => {
+  const origin = "https://test.local";
+  const response = await runtime.dispatchFetch(origin + "/api/auth/sign-in/social", {
+    method: "POST",
+    headers: { origin, "content-type": "application/json" },
+    body: JSON.stringify({ provider: "google", callbackURL: "/login/?confirm=1" }),
+  });
+  expect(response.status).toBe(404);
+  expect(await response.json()).toMatchObject({ code: "PROVIDER_NOT_FOUND" });
+});
+
+it("exchanges Apple's form post with a short-lived client secret for the web Services ID", async () => {
+  const origin = "https://test.local";
+  const start = await runtime.dispatchFetch(origin + "/api/auth/sign-in/social", {
+    method: "POST",
+    headers: { origin, "content-type": "application/json" },
+    body: JSON.stringify({ provider: "apple", callbackURL: "/login/?confirm=1" }),
+  });
+  expect(start.status).toBe(200);
+  const redirect = Schema.decodeUnknownSync(Schema.Struct({ url: Schema.String }))(
+    await start.json(),
+  );
+  const url = new URL(redirect.url);
+  expect(url.origin).toBe("https://appleid.apple.com");
+  expect(url.searchParams.get("client_id")).toBe("test.web");
+  expect(url.searchParams.get("response_mode")).toBe("form_post");
+  expect(url.searchParams.get("redirect_uri")).toBe(origin + "/api/auth/callback/apple");
+  const state = Schema.decodeUnknownSync(Schema.NonEmptyString)(url.searchParams.get("state"));
+  const post = await runtime.dispatchFetch(origin + "/api/auth/callback/apple", {
+    method: "POST",
+    headers: { origin: url.origin, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code: "fixture", state }).toString(),
+    redirect: "manual",
+  });
+  const callback = Schema.decodeUnknownSync(Schema.NonEmptyString)(post.headers.get("location"));
+  expect(new URL(callback).pathname).toBe("/api/auth/callback/apple");
+  const cookie = start.headers
+    .getSetCookie()
+    .map((value) => value.split(";")[0])
+    .join("; ");
+  await runtime.dispatchFetch(callback, { redirect: "manual", headers: { cookie } });
+  const { protectedHeader, payload } = await jwtVerify(appleSecret ?? "", appleKey.publicKey, {
+    algorithms: ["ES256"],
+    issuer: "test-team",
+    subject: "test.web",
+    audience: "https://appleid.apple.com",
+    requiredClaims: ["iat", "exp"],
+  });
+  expect(protectedHeader.kid).toBe("sign-in");
+  expect(payload.exp).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 86400);
+});
+
+it("connects a browser through Better Auth with a simulated GitHub provider", async () => {
+  const origin = "https://test.local";
+  const headers = { origin, "content-type": "application/json" };
+  const start = await runtime.dispatchFetch(origin + "/api/auth/sign-in/social", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ provider: "github", callbackURL: "/login/?confirm=1" }),
+  });
+  const redirect = Schema.decodeUnknownSync(Schema.Struct({ url: Schema.String }))(
+    await start.json(),
+  );
+  const state = new URL(redirect.url).searchParams.get("state");
+  const cookies = (values: string[]) => values.map((value) => value.split(";")[0]).join("; ");
+  const callback = await runtime.dispatchFetch(
+    origin + "/api/auth/callback/github?code=sample&state=" + state,
+    {
+      redirect: "manual",
+      headers: { cookie: cookies(start.headers.getSetCookie()) },
+    },
+  );
+  expect(callback.headers.get("location")).toContain("/login/?confirm=1");
+  const verifier = hash(randomUUID());
+  const grant = await runtime.dispatchFetch(origin + "/api/grant", {
+    method: "POST",
+    headers: { ...headers, cookie: cookies(callback.headers.getSetCookie()) },
+    body: JSON.stringify({ platform: "browser", challenge: hash(verifier) }),
+  });
+  expect(grant.status).toBe(200);
+  const result = Schema.decodeUnknownSync(Schema.Struct({ redirect: Schema.String }))(
+    await grant.json(),
+  );
+  const code = new URL(result.redirect).hash.slice(1);
+  const exchange = await call("/api/exchange", "", { code, verifier, name: "Helium" });
+  const session = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }))(
+    await exchange.json(),
+  );
+  expect((await getProfile(session.token)).name).toBe("sample");
+});
+
+it("submits mobile notifications to FCM and APNs and keeps push tokens private", async () => {
+  const browser = await register("push", "browser");
+  const ios = await register("push", "ios");
+  const android = await register("push", "android");
+  const url = "https://example.org/share";
+  expect((await call("/v1/push", ios, { token: "abc123" })).status).toBe(200);
+  expect((await call("/v1/push", android, { token: "android-token" })).status).toBe(200);
+  expect(await (await call("/v1/profile", browser)).text()).not.toContain("pushToken");
+  expect(await (await call("/v1/send", browser, { url, title: "Shared" })).json()).toEqual({
+    accepted: 2,
+    failed: 0,
+  });
+  expect(notifications).toHaveLength(2);
+  expect(notifications).toContainEqual({
+    url,
+    aps: { alert: { title: "OpenTab", body: "Shared" }, sound: "default" },
+  });
+  expect(notifications).toContainEqual({
+    message: {
+      token: "android-token",
+      data: { url, title: "Shared" },
+      android: { priority: "high" },
+    },
+  });
+  expect((await call("/v1/push", ios, { token: null })).status).toBe(200);
+  expect((await getProfile(browser)).devices.find((d) => d.platform === "ios")?.available).toBe(
+    false,
+  );
+});
