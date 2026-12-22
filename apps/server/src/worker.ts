@@ -5,7 +5,7 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { Api, Problem, SignedOut, Unavailable } from "@opentab/core/api";
 import { DeliveryService, send } from "@opentab/core/delivery";
 import { device, user } from "@opentab/db";
-import { authorize, digest } from "./auth";
+import { authorize, digest, isReviewAccount, reviewEnabled } from "./auth";
 import { database, type Env } from "./env";
 import { appleConfigured, notify } from "./push";
 
@@ -28,7 +28,7 @@ async function authenticated(request: Request, env: Env) {
         .innerJoin(user, eq(user.id, device.userId))
         .where(and(eq(device.tokenHash, await digest(token)), gt(device.expiresAt, Date.now())))
     : [];
-  if (!current)
+  if (!current || (isReviewAccount(current.owner) && !reviewEnabled(env, current.owner)))
     return Response.json(new SignedOut({ message: "Sign in to OpenTab again." }), { status: 401 });
   const inbox = () => env.INBOX.getByName(current.owner);
   if (socket && current.platform === "browser")

@@ -61,6 +61,36 @@ const Challenge = Schema.Struct({
   platform: Platform,
   challenge: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
 });
+const Review = Schema.Struct({
+  ...Challenge.fields,
+  accessCode: Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/)),
+});
+const reviewPrefix = "review:";
+export const isReviewAccount = (id: string) => id.startsWith(reviewPrefix);
+
+export function reviewEnabled(env: Env, id: string) {
+  return (
+    isReviewAccount(id) &&
+    env.REVIEW_CODE_HASHES?.split(",").includes(id.slice(reviewPrefix.length))
+  );
+}
+
+async function reviewAccount(env: Env, input: unknown) {
+  if (!Schema.is(Review)(input)) return;
+  const hash = await digest(input.accessCode);
+  const id = reviewPrefix + hash;
+  if (!reviewEnabled(env, id)) return;
+  // The code chooses a separate account. No email or user ID is accepted from the client.
+  await database(env)
+    .insert(schema.user)
+    .values({
+      id,
+      email: hash + "@review.invalid",
+      name: "OpenTab Review",
+    })
+    .onConflictDoNothing({ target: schema.user.id });
+  return id;
+}
 const Exchange = Schema.Struct({
   verifier: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   code: Schema.NonEmptyString,
@@ -83,12 +113,15 @@ export async function authorize(request: Request, env: Env) {
   const input: unknown = await request.json().catch(() => null);
   const { grant, device } = schema;
   if (
-    path === "/api/grant" &&
+    (path === "/api/grant" || path === "/api/review") &&
     request.headers.get("origin") === env.BETTER_AUTH_URL &&
     Schema.is(Challenge)(input)
   ) {
-    const session = await auth(env).api.getSession({ headers: request.headers });
-    if (!session) return invalid();
+    const userId =
+      path === "/api/review"
+        ? await reviewAccount(env, input)
+        : (await auth(env).api.getSession({ headers: request.headers }))?.user.id;
+    if (!userId) return invalid();
     const code = crypto.randomUUID();
     const redirect =
       input.platform === "browser" ? `${env.BETTER_AUTH_URL}/auth/success/` : "opentab://login";
@@ -99,7 +132,7 @@ export async function authorize(request: Request, env: Env) {
         code,
         challenge: input.challenge,
         platform: input.platform,
-        userId: session.user.id,
+        userId,
         expiresAt: Date.now() + 120_000,
       }),
     ]);
@@ -120,6 +153,8 @@ export async function authorize(request: Request, env: Env) {
       )
       .returning();
     if (!issued) return invalid();
+    const review = isReviewAccount(issued.userId);
+    if (review && !reviewEnabled(env, issued.userId)) return invalid();
     const token = crypto.randomUUID() + crypto.randomUUID();
     await db.insert(device).values({
       id: crypto.randomUUID(),
@@ -127,7 +162,7 @@ export async function authorize(request: Request, env: Env) {
       userId: issued.userId,
       name: input.name,
       tokenHash: await digest(token),
-      expiresAt: Date.now() + 400 * 86_400_000,
+      expiresAt: Date.now() + (review ? 1 : 400) * 86_400_000,
     });
     return Response.json({ token }, { headers: { "Cache-Control": "no-store" } });
   }

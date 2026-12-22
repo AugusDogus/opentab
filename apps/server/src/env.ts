@@ -6,6 +6,7 @@ export interface Env {
   INBOX: DurableObjectNamespace<Inbox>;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
+  REVIEW_CODE_HASHES?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   APPLE_CLIENT_ID?: string;

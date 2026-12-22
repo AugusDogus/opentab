@@ -96,6 +96,22 @@ fun Screen(model: Home, signIn: (String) -> Unit, notifications: () -> Unit, clo
     if (profile != null && draft != null) {
         Composer(draft, profile, model, close)
     }
+    if (model.reviewRequested) {
+        val dismiss = { model.reviewRequested = false }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("OpenTab store review") },
+            text = {
+                Text(if (model.signedIn) "Sign out before connecting a review account."
+                    else "Use the code in your review instructions to connect this device.")
+            },
+            confirmButton = {
+                if (!model.signedIn) TextButton(onClick = { dismiss(); signIn("review") },
+                    enabled = !model.busy) { Text("Enter access code") }
+            },
+            dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } }
+        )
+    }
     dialog?.let { prompt ->
         val dismiss = { dialog = null }
         val device = (prompt as? Dialog.Remove)?.device

@@ -18,6 +18,7 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="opentab" android:host="login"/>
+                <data android:scheme="opentab" android:host="review"/>
             </intent-filter>
         </activity>
         <service android:name=".Messages" android:exported="false">

@@ -41,6 +41,20 @@ main {
   overflow-y: auto;
   scrollbar-width: thin;
 }
+.spinner {
+  margin: 24px auto;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--line);
+  border-top-color: var(--blue);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
 header,
 button,
 .device,

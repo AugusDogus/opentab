@@ -1,0 +1,56 @@
+.review {
+  width: min(23rem, 90vw);
+  padding: 1rem 0;
+}
+.review img {
+  border-radius: 24%;
+}
+.review h1 {
+  font-size: 1.4rem;
+  margin-bottom: 1.25rem;
+}
+.review p {
+  color: light-dark(#495366, #b8c3d8);
+  margin: 0.75rem 0;
+}
+.review a,
+.review input,
+.review button {
+  display: block;
+  width: 100%;
+  padding: 0.85rem;
+  margin: 1.25rem 0;
+  border-radius: 0.8rem;
+  box-sizing: border-box;
+  font: inherit;
+}
+.review a,
+.review button {
+  background: #345ad4;
+  color: white;
+  border: none;
+  text-decoration: none;
+}
+.review input {
+  margin: 0.5rem 0;
+  border: 1px solid light-dark(#acb6c8, #647087);
+}
+.review [role="alert"] {
+  color: light-dark(#ae2131, #ff9b9b);
+}
+.review button:disabled::before {
+  content: "";
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin-right: 0.6em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}

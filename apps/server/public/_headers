@@ -1,0 +1,4 @@
+/review/*
+  Content-Security-Policy: frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+  Referrer-Policy: no-referrer
+  X-Robots-Tag: noindex, nofollow

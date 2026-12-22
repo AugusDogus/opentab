@@ -2,7 +2,7 @@ import { Effect, Layer, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import { BrowserHost, Html } from "effect/ui/html";
 import { Problem, Profile, Unavailable, WebUrl } from "@opentab/core/api";
-import { browser, session, signIn, store, tabPayload } from "./client";
+import { browser, server, session, signIn, store, tabPayload } from "./client";
 import "./popup.css";
 
 const Action = UiSchema.TaggedEnum({
@@ -14,7 +14,7 @@ const Action = UiSchema.TaggedEnum({
 });
 const Page = UiSchema.TaggedEnum({
   Loading: {},
-  SignedOut: {},
+  SignedOut: { review: Schema.Boolean },
   Failed: {},
   Connected: {
     profile: Profile,
@@ -38,8 +38,15 @@ async function execute(action: typeof Action.Type): Promise<typeof Message.Type>
     await signIn(action.provider);
     return Message.Status({ text: "Complete sign-in in your browser." });
   }
-  const active = await session();
-  if (!active) return result(Page.SignedOut());
+  const [active, [tab]] = await Promise.all([
+    session(),
+    browser<chrome.tabs.Tab[]>((done) =>
+      chrome.tabs.query({ active: true, currentWindow: true }, done),
+    ),
+  ]);
+  if (!active) {
+    return result(Page.SignedOut({ review: tab?.url === server + "/review/" }));
+  }
   const { api, profile } = active;
   if (action._tag === "Delete" || action._tag === "Remove") {
     const question =
@@ -51,13 +58,9 @@ async function execute(action: typeof Action.Type): Promise<typeof Message.Type>
     else await Effect.runPromise(api.remove({ payload: { id: action.id } }));
     if (action._tag === "Delete" || action.id === profile.current) {
       await store({ token: null });
-      return result(Page.SignedOut());
     }
     return execute(Action.Refresh());
   }
-  const [tab] = await browser<chrome.tabs.Tab[]>((done) =>
-    chrome.tabs.query({ active: true, currentWindow: true }, done),
-  );
   if (action._tag === "Send") {
     if (!tab || !Schema.is(WebUrl)(tab.url))
       return Message.Status({ text: "Open a web page first." });
@@ -146,12 +149,18 @@ const Popup = Html.component({ name: "Popup", model: Model, message: Message }).
       ),
       h.section.children(
         Page.match(page, {
-          Loading: () => h.p.children("Checking devices…"),
+          Loading: () =>
+            h.div.class("spinner").attr("role", "status").attr("aria-label", "Checking devices"),
           Failed: () => button(Action.Refresh()).class("primary").children("Try again"),
-          SignedOut: () =>
+          SignedOut: ({ review }) =>
             h.div.class("login").children(
               h.h1.children("Share your tabs"),
               h.p.children("Use the same account on your phone and in this browser."),
+              review
+                ? button(Action.Login({ provider: "review" }))
+                    .class("provider")
+                    .children("Enter access code")
+                : null,
               ...["Google", "Apple", "GitHub"].map((name) =>
                 button(Action.Login({ provider: name.toLowerCase() }))
                   .class(name === "Google" ? "primary" : "provider")
@@ -242,7 +251,7 @@ const Popup = Html.component({ name: "Popup", model: Model, message: Message }).
               managing
                 ? h.footer.children(
                     button(Action.Remove({ id: profile.current, name: "this browser" })).children(
-                      "Sign out of Helium",
+                      "Sign out of this browser",
                     ),
                     button(Action.Delete()).class("remove").children("Delete account"),
                   )

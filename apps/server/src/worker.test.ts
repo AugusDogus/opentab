@@ -8,6 +8,9 @@ import { jwtVerify } from "jose";
 import { Profile, Tab } from "@opentab/core/api";
 
 const notifications: unknown[] = [];
+const appleReview = randomUUID().replaceAll("-", "");
+const playReview = randomUUID().replaceAll("-", "");
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const appleKey = generateKeyPairSync("ec", { namedCurve: "P-256" });
 let appleSecret: string | null = null;
 const runtime = new Miniflare(
@@ -21,6 +24,7 @@ const runtime = new Miniflare(
     bindings: {
       BETTER_AUTH_URL: "https://test.local",
       BETTER_AUTH_SECRET: randomUUID(),
+      REVIEW_CODE_HASHES: [hash(appleReview), hash(playReview)].join(","),
       GITHUB_CLIENT_ID: "fixture",
       GITHUB_CLIENT_SECRET: "fixture",
       APPLE_CLIENT_ID: "test.web",
@@ -64,7 +68,6 @@ const runtime = new Miniflare(
     },
   }),
 );
-const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const call = (path: string, token: string, body?: Record<string, unknown>) =>
   runtime.dispatchFetch("https://test.local" + path, {
     method: body ? "POST" : "GET",
@@ -118,6 +121,56 @@ it("requires a device credential and prevents sign-in without a browser session"
     body: JSON.stringify({ platform: "browser", challenge: hash("proof") }),
   });
   expect(response.status).toBe(400);
+});
+
+it("scopes reusable review codes to isolated accounts and one-use device grants", async () => {
+  const origin = "https://test.local";
+  const proof = hash(randomUUID());
+  const start = (accessCode: string, platform = "ios", from = origin) =>
+    runtime.dispatchFetch(origin + "/api/review", {
+      method: "POST",
+      headers: { origin: from, "content-type": "application/json" },
+      body: JSON.stringify({ accessCode, platform, challenge: hash(proof), userId: "alice" }),
+    });
+  expect((await start(hash(appleReview))).status).toBe(400);
+  expect((await start("0".repeat(32))).status).toBe(400);
+  expect((await start(appleReview, "android", "https://elsewhere.test")).status).toBe(400);
+  expect((await start(appleReview, "unknown")).status).toBe(400);
+  const signIn = async (accessCode: string, platform: string) => {
+    const response = await start(accessCode, platform);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("set-cookie")).toBeNull();
+    const { redirect } = Schema.decodeUnknownSync(Schema.Struct({ redirect: Schema.String }))(
+      await response.json(),
+    );
+    expect(redirect).not.toContain(accessCode);
+    const url = new URL(redirect);
+    const code = url.searchParams.get("code") ?? url.hash.slice(1);
+    const exchange = (verifier: string) =>
+      call("/api/exchange", "", { verifier, code, name: platform });
+    expect((await exchange("invalid")).status).toBe(400);
+    const session = await exchange(proof);
+    expect((await exchange(proof)).status).toBe(400);
+    return Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }))(await session.json())
+      .token;
+  };
+  const phone = await signIn(appleReview, "ios");
+  const browser = await signIn(appleReview, "browser");
+  const other = await signIn(playReview, "android");
+  expect((await getProfile(phone)).devices).toHaveLength(2);
+  expect((await getProfile(other)).devices).toHaveLength(1);
+  expect((await getProfile(phone)).name).toBe("OpenTab Review");
+  const url = "https://example.com/";
+  expect(
+    (await call("/v1/send", phone, { url, target: (await getProfile(other)).current })).status,
+  ).toBe(400);
+  expect((await call("/v1/send", phone, { url })).status).toBe(200);
+  expect(await pending(browser)).toMatchObject([{ url }]);
+  expect((await call("/v1/delete-account", phone, {})).status).toBe(200);
+  expect((await call("/v1/profile", browser)).status).toBe(401);
+  const fresh = await signIn(appleReview, "ios");
+  expect((await getProfile(fresh)).devices).toHaveLength(1);
+  expect((await getProfile(other)).devices).toHaveLength(1);
 });
 
 it("keeps pending tabs scoped to the recipient and revokes removed devices", async () => {

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Store review | OpenTab</title>
+    <link rel="icon" href="/icon.png" />
+    <script type="module" src="/src/review.ts"></script>
+  </head>
+  <body>
+    <main class="review">
+      <img src="/icon.png" width="56" height="56" alt="" />
+      <h1>OpenTab store review</h1>
+      <section>
+        <p>Install the review build, then open it here to enter your access code.</p>
+        <a href="opentab://review">Open OpenTab</a>
+        <p>
+          On a computer, open the signed-out OpenTab extension while on this page and choose
+          <strong>Enter access code</strong>.
+        </p>
+        <p>Use the same code on two devices to send a test link between them.</p>
+      </section>
+      <form hidden autocomplete="off" method="post">
+        <label for="access">Review access code</label>
+        <input
+          id="access"
+          type="password"
+          required
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          aria-describedby="hint"
+        />
+        <p id="hint">
+          Paste the code from the review instructions. Use only test links on this shared account.
+        </p>
+        <p role="alert"></p>
+        <button type="submit">Connect device</button>
+      </form>
+    </main>
+  </body>
+</html>

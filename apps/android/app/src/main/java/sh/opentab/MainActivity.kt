@@ -70,8 +70,13 @@ class MainActivity : ComponentActivity() {
     private fun accept(intent: Intent) {
         when (intent.action) {
             Intent.ACTION_SEND -> model.share(intent.getStringExtra(Intent.EXTRA_TEXT), intent.getStringExtra(Intent.EXTRA_SUBJECT))
-            Intent.ACTION_VIEW -> intent.data?.takeIf { it.scheme == "opentab" && it.host == "login" }
-                ?.getQueryParameter("code")?.let(model::exchange)
+            Intent.ACTION_VIEW -> {
+                val uri = intent.data ?: return
+                if (uri.toString() == "opentab://review") model.reviewRequested = true
+                else if (uri.scheme == "opentab" && uri.host == "login") {
+                    uri.getQueryParameter("code")?.let(model::exchange)
+                }
+            }
         }
     }
 }
@@ -79,6 +84,7 @@ class MainActivity : ComponentActivity() {
 class Home(private val app: Application) : AndroidViewModel(app) {
     private val api = Api(app)
     var requestedPermission = false
+    var reviewRequested by mutableStateOf(false)
     var profile by mutableStateOf<Profile?>(null)
     var busy by mutableStateOf(false)
     var message by mutableStateOf<String?>(null)
@@ -112,7 +118,8 @@ class Home(private val app: Application) : AndroidViewModel(app) {
     fun login(provider: String): Uri {
         val proof = ByteArray(32).also { SecureRandom().nextBytes(it) }.hex()
         api.verifier = proof
-        return (BuildConfig.SERVER + "/login/").toUri().buildUpon()
+        val path = if (provider == "review") "/review/" else "/login/"
+        return (BuildConfig.SERVER + path).toUri().buildUpon()
             .appendQueryParameter("platform", "android").appendQueryParameter("provider", provider)
             .appendQueryParameter("challenge", challenge(proof)).build()
     }

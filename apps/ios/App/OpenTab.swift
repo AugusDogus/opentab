@@ -58,6 +58,7 @@ struct Home: View {
     @State private var removal: Device?
     @State private var deleting = false
     @State private var help = false
+    @State private var review = false
     @State private var draft: Draft?
 
     var body: some View {
@@ -114,6 +115,17 @@ struct Home: View {
             .overlay { if busy { ProgressView().padding().glassEffect() } }
         }
         .tint(.blue)
+        .onOpenURL { url in
+            if url.absoluteString == "opentab://review" { review = true }
+        }
+        .alert("OpenTab store review", isPresented: $review) {
+            if !hasSession {
+                Button("Enter access code") { signIn("review") }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(hasSession ? "Sign out before connecting a review account." : "Use the code in your review instructions to connect this device.")
+        }
         .sheet(item: $draft) { item in
             if let profile {
                 Composer(profile: profile, initialTarget: item.target) {
@@ -278,7 +290,8 @@ struct Home: View {
         perform {
             let proof = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
             let challenge = SHA256.hash(data: Data(proof.utf8)).map { String(format: "%02x", $0) }.joined()
-            let start = try API.endpoint("/login/?platform=ios&provider=\(provider)&challenge=\(challenge)")
+            let path = provider == "review" ? "review" : "login"
+            let start = try API.endpoint("/\(path)/?platform=ios&provider=\(provider)&challenge=\(challenge)")
             let callback = try await authentication.authenticate(using: start, callbackURLScheme: "opentab")
             guard callback.host == "login",
                   let code = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "code" })?.value

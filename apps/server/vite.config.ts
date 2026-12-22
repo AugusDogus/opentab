@@ -6,6 +6,7 @@ export default defineConfig({
         "index.html",
         "privacy/index.html",
         "support/index.html",
+        "review/index.html",
         "terms/index.html",
         "auth/success/index.html",
         "login/index.html",

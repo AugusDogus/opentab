@@ -65,9 +65,8 @@ export async function signIn(provider: string) {
     "",
   );
   await store({ verifier });
-  await openTab(
-    server + "/login/?" + new URLSearchParams({ provider, platform: "browser", challenge }),
-  );
+  const path = provider === "review" ? "/review/?" : "/login/?";
+  await openTab(server + path + new URLSearchParams({ provider, platform: "browser", challenge }));
 }
 
 export async function finishLogin(code: string) {
@@ -76,7 +75,7 @@ export async function finishLogin(code: string) {
   const response = await fetch(apiOrigin + "/api/exchange", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: "Helium", verifier, code }),
+    body: JSON.stringify({ name: "Browser", verifier, code }),
   });
   const result: unknown = await response.json();
   if (!response.ok || !Schema.is(Schema.Struct({ token: Schema.NonEmptyString }))(result))

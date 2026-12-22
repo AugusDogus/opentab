@@ -6,6 +6,7 @@ it("connects after sign-in, opens queued tabs once, and sends from the popup", a
   const changes = new Set<(keys: Record<string, unknown>) => void>();
   const open = vi.fn((tab: unknown, done: (value: unknown) => void) => done(tab));
   const menus = vi.fn();
+  let activeURL = "https://example.org/";
   vi.stubGlobal("OPENTAB_SERVER", "https://test.local");
   vi.stubGlobal("OPENTAB_API", "https://api.test.local");
   vi.stubGlobal("chrome", {
@@ -45,7 +46,7 @@ it("connects after sign-in, opens queued tabs once, and sends from the popup", a
       onUpdated: { addListener: vi.fn() },
       create: open,
       query: (_: unknown, done: (value: unknown) => void) =>
-        done([{ title: "Example", url: "https://example.org/" }]),
+        done([{ title: "Example", url: activeURL }]),
     },
   });
   const sockets: Socket[] = [];
@@ -138,9 +139,24 @@ it("connects after sign-in, opens queued tabs once, and sends from the popup", a
   await vi.waitFor(() => expect(document.body.textContent).toContain("Delete account"));
   click('button[aria-label="Back to sharing"]');
   await vi.waitFor(() => expect(document.body.textContent).not.toContain("Delete account"));
+  activeURL = "https://test.local/review/";
   storage.delete("token");
   changes.forEach((change) => change({ token: { newValue: null } }));
   await vi.waitFor(() =>
     expect(menus).toHaveBeenLastCalledWith(expect.objectContaining({ id: "login" })),
+  );
+  click("button.primary");
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Enter access code"));
+  expect(document.body.textContent).toContain("Continue with Google");
+  click(".login button");
+  await vi.waitFor(() =>
+    expect(open).toHaveBeenCalledWith(
+      {
+        url: expect.stringMatching(
+          /^https:\/\/test\.local\/review\/\?provider=review&platform=browser&challenge=[0-9a-f]{64}$/,
+        ),
+      },
+      expect.any(Function),
+    ),
   );
 });
