@@ -47,7 +47,7 @@ nav,
 .brand,
 #links,
 .downloads,
-.downloads a,
+.download,
 footer {
   display: flex;
   justify-content: center;
@@ -124,17 +124,29 @@ p {
 .downloads {
   gap: 1rem;
 }
-.downloads a,
+.download,
 figure {
   border-radius: 0.75rem;
   border: 1px solid var(--border);
 }
-.downloads a {
+.download {
   background: color-mix(in oklab, var(--paper) 50%, transparent);
   backdrop-filter: blur(8px);
+  min-height: 3.5rem;
   padding: 0.75rem 1.5rem;
   font-weight: 500;
   transition: background 0.15s;
+}
+.downloads > span {
+  color: light-dark(#656565, #aaa);
+  line-height: 1.25;
+  text-align: left;
+  padding-block: 0.5rem;
+}
+.download small {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 400;
 }
 .downloads svg {
   width: 1.25rem;
@@ -159,6 +171,7 @@ video {
 footer {
   padding: 1.5rem 0;
   color: light-dark(#737373, #a3a3a3);
+  flex-wrap: wrap;
 }
 footer strong,
 footer a {
@@ -240,8 +253,13 @@ footer a {
   .downloads {
     flex-direction: column;
     align-items: stretch;
+    gap: 0.625rem;
+  }
+  .download {
+    justify-content: flex-start;
+    padding-inline: 1rem;
   }
   footer {
-    padding-block: 2.5rem;
+    padding-block: 2.5rem 4.5rem;
   }
 }
