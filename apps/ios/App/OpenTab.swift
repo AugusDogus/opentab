@@ -178,7 +178,14 @@ struct Home: View {
                     }.frame(maxWidth: .infinity, minHeight: 32)
                 }.buttonStyle(.glass).tint(.primary)
             }
+            privacyLink.font(.footnote)
         }.controlSize(.large).font(.headline).padding(.top, 14)
+    }
+
+    @ViewBuilder private var privacyLink: some View {
+        if let url = try? API.endpoint("/privacy/") {
+            Link("Privacy policy", destination: url)
+        }
     }
 
     private var brand: some View {
@@ -196,6 +203,7 @@ struct Home: View {
             Spacer()
             Menu {
                 Section(account.name) {
+                    privacyLink
                     Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right") {
                         removal = account.devices.first { $0.id == account.current }
                     }

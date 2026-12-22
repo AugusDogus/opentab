@@ -5,6 +5,7 @@ export default defineConfig({
       input: [
         "index.html",
         "privacy/index.html",
+        "support/index.html",
         "terms/index.html",
         "auth/success/index.html",
         "login/index.html",

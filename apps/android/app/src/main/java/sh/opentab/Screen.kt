@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -125,6 +126,7 @@ fun Screen(model: Home, signIn: (String) -> Unit, notifications: () -> Unit, clo
 @Composable
 private fun Header(profile: Profile, onRemove: (Device) -> Unit, onDelete: () -> Unit) {
     var expanded by remember { mutableStateOf(false) }
+    val uriHandler = LocalUriHandler.current
     Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 22.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         Brand(Color.White, false)
@@ -137,6 +139,10 @@ private fun Header(profile: Profile, onRemove: (Device) -> Unit, onDelete: () ->
             }
             DropdownMenu(expanded, { expanded = false }) {
                 DropdownMenuItem(text = { Text(profile.name) }, enabled = false, onClick = {})
+                DropdownMenuItem(text = { Text("Privacy policy") }, onClick = {
+                    expanded = false
+                    uriHandler.openUri("${BuildConfig.SERVER}/privacy/")
+                })
                 profile.devices.find { it.id == profile.current }?.let {
                     DropdownMenuItem(text = { Text("Sign out") }, onClick = { expanded = false; onRemove(it) })
                 }
@@ -230,6 +236,7 @@ fun ErrorText(text: String) {
 
 @Composable
 private fun Login(signIn: (String) -> Unit, ready: Boolean) {
+    val uriHandler = LocalUriHandler.current
     Spacer(Modifier.height(14.dp))
     Brand(MaterialTheme.colorScheme.onSurface, true)
     Text("Send tabs between your phone and computer.", Modifier.widthIn(max = 290.dp).padding(top = 12.dp, bottom = 28.dp),
@@ -246,6 +253,7 @@ private fun Login(signIn: (String) -> Unit, ready: Boolean) {
         }
         Spacer(Modifier.height(12.dp))
     }
+    TextButton(onClick = { uriHandler.openUri("${BuildConfig.SERVER}/privacy/") }) { Text("Privacy policy") }
 }
 
 @Composable
