@@ -135,6 +135,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = D6F07DBEA46C41B8FAADE565 /* Build configuration list for PBXNativeTarget "OpenTab" */;
 			buildPhases = (
+				3FB8872F0358467E98610964 /* Check archive SDK */,
 				D83E871DCB2BCCBA97CB0ADB /* Sources */,
 				044B79AFE5D164D6C718878B /* Frameworks */,
 				F7657DA444331F8B51E46D7E /* Resources */,
@@ -197,6 +198,20 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		3FB8872F0358467E98610964 /* Check archive SDK */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			name = "Check archive SDK";
+			runOnlyForDeploymentPostprocessing = 1;
+			shellPath = /bin/sh;
+			shellScript = "if [ \"$PLATFORM_NAME\" = iphoneos ] && [ \"${SDK_VERSION_MAJOR:-0}\" -lt 270000 ]; then\n  echo \"error: OpenTab archives require the iOS 27 SDK or later. Found $SDK_NAME. Select Xcode 27 or later and archive again.\"\n  exit 1\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		7BE3089846A27CA361C5DC38 /* Sources */ = {

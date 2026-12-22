@@ -52,7 +52,9 @@ cd apps/android
 
 ### iOS
 
-Open apps/ios/OpenTab.xcodeproj with Xcode 26. Select a team for both targets. Set OPENTAB_SERVER for both to your HTTPS development origin. Enable Push Notifications on sh.opentab and Keychain Sharing for both sh.opentab and sh.opentab.share-extension using the group sh.opentab.shared with your app identifier prefix.
+Open apps/ios/OpenTab.xcodeproj with Xcode 27 or later. Build App Store and TestFlight archives with the iOS 27 SDK or later. Keep the deployment target at iOS 26.0 for both the app and the share extension.
+
+Select a team for both targets. Set OPENTAB_SERVER for both to your HTTPS development origin. Enable Push Notifications on sh.opentab and Keychain Sharing for both sh.opentab and sh.opentab.share-extension using the group sh.opentab.shared with your app identifier prefix.
 
 For Sign in with Apple, set APPLE_CLIENT_ID to the web Services ID and configure APPLE_TEAM_ID, APPLE_KEY_ID and APPLE_PRIVATE_KEY. The Worker signs one-day client secrets automatically. A manually generated APPLE_CLIENT_SECRET is supported when the signing key is absent.
 
