@@ -14,7 +14,8 @@ import {
   reviewEnabled,
 } from "./auth";
 import { database, type Env } from "./env";
-import { relay } from "./relay";
+import { relay, validAddress } from "./relay";
+import { validPublicKey } from "./preview";
 import { appleConfigured, notify } from "./push";
 
 export { Inbox } from "./inbox";
@@ -29,9 +30,16 @@ async function authenticated(request: Request, env: Env) {
   const token = socket
     ? request.headers.get("sec-websocket-protocol")?.match(/^opentab,\s*([a-f0-9-]+)$/)?.[1]
     : request.headers.get("authorization")?.match(/^Bearer ([a-f0-9-]+)$/)?.[1];
+  const encrypted = sql<boolean>`${device.previewPublicKey} is not null`.mapWith(Boolean);
   const [current] = token
     ? await db
-        .select({ id: device.id, owner: device.userId, name: user.name, platform: device.platform })
+        .select({
+          id: device.id,
+          owner: device.userId,
+          name: user.name,
+          platform: device.platform,
+          encrypted,
+        })
         .from(device)
         .innerJoin(user, eq(user.id, device.userId))
         .where(
@@ -63,6 +71,7 @@ async function authenticated(request: Request, env: Env) {
         name: device.name,
         platform: device.platform,
         pushToken: device.pushToken,
+        encrypted,
       })
       .from(device)
       .where(and(eq(device.userId, current.owner), gt(device.expiresAt, Date.now()))),
@@ -74,52 +83,74 @@ async function authenticated(request: Request, env: Env) {
     enqueue: (targets, tab) => query(() => inbox().enqueue(current.owner, targets, tab)),
   });
   const ok = { ok: true };
+  const savePush = (pushToken: string | null, previewPublicKey: string | null) =>
+    query(async () => {
+      const update = db
+        .update(device)
+        .set({ pushToken, previewPublicKey })
+        .where(eq(device.id, current.id));
+      if (pushToken) {
+        await db.batch([
+          db
+            .update(device)
+            .set({ pushToken: null, previewPublicKey: null })
+            .where(eq(device.pushToken, pushToken)),
+          update,
+        ]);
+      } else await update;
+      return ok;
+    });
   const handlers = HttpApiBuilder.group(Api, "tabs", (h) =>
     h
       .handle("profile", () =>
         Effect.map(devices, (rows) => ({
           name: current.name,
           current: current.id,
-          devices: rows.map(({ pushToken, ...d }) => ({
-            ...d,
+          devices: rows.map(({ pushToken, id, name, platform }) => ({
+            id,
+            name,
+            platform,
             available:
               env.SELF_HOSTED === "true" ||
-              d.platform === "browser" ||
-              (!!pushToken && (d.platform !== "ios" || appleConfigured(env))),
+              platform === "browser" ||
+              (!!pushToken && (platform !== "ios" || appleConfigured(env))),
           })),
         })),
       )
+      .handle("alerts", ({ payload }) => {
+        const direct = "token" in payload;
+        const hosted = env.SELF_HOSTED !== "true";
+        if (
+          current.platform === "browser" ||
+          direct !== hosted ||
+          (direct && !validAddress({ platform: current.platform, token: payload.token })) ||
+          !validPublicKey(payload.publicKey)
+        )
+          return Effect.fail(
+            new Problem({ message: "Invalid encrypted notification registration." }),
+          );
+        return savePush(direct ? payload.token : payload.handle, payload.publicKey);
+      })
       .handle("push", ({ payload }) => {
         if (
           env.SELF_HOSTED === "true" ||
           current.platform === "browser" ||
+          (current.encrypted && payload.token) ||
           (current.platform === "ios" && payload.token && !/^[a-f0-9]+$/.test(payload.token))
         )
           return Effect.fail(new Problem({ message: "Invalid notification token." }));
-        return query(async () => {
-          const update = db
-            .update(device)
-            .set({ pushToken: payload.token })
-            .where(eq(device.id, current.id));
-          if (payload.token)
-            await db.batch([
-              db.update(device).set({ pushToken: null }).where(eq(device.pushToken, payload.token)),
-              update,
-            ]);
-          else await update;
-          return ok;
-        });
+        return savePush(payload.token, null);
       })
       .handle("relay", ({ payload }) => {
-        if (env.SELF_HOSTED !== "true" || current.platform === "browser")
+        if (
+          env.SELF_HOSTED !== "true" ||
+          current.platform === "browser" ||
+          (current.encrypted && payload.registration)
+        )
           return Effect.fail(
             new Problem({ message: "Only private mobile devices can enable the relay." }),
           );
-        return query(async () => {
-          const pushToken = payload.registration ? JSON.stringify(payload.registration) : null;
-          await db.update(device).set({ pushToken }).where(eq(device.id, current.id));
-          return ok;
-        });
+        return savePush(payload.registration ? JSON.stringify(payload.registration) : null, null);
       })
       .handle("received", ({ payload }) => query(() => inbox().received(current.id, payload.id)))
       .handle("remove", ({ payload }) =>

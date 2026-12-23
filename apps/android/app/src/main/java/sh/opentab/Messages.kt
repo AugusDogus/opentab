@@ -16,8 +16,8 @@ fun NotificationManager.tabsEnabled() = areNotificationsEnabled() &&
 class Messages : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         val api = Api(this)
-        if ((!api.custom || api.relayEnabled) && api.signedIn() && getSystemService(NotificationManager::class.java).tabsEnabled()) {
-            runCatching { runBlocking { if (api.custom) api.registerRelay(token) else api.push(token) } }
+        if ((!api.custom || api.alertsEnabled) && api.signedIn() && getSystemService(NotificationManager::class.java).tabsEnabled()) {
+            runCatching { runBlocking { api.registerAlerts(token) } }
                 .onFailure { android.util.Log.w("OpenTab", "Will retry push registration on next launch") }
         }
     }
@@ -27,7 +27,7 @@ class Messages : FirebaseMessagingService() {
         if (!api.signedIn()) return
         val intent: Intent
         val title: String
-        if (api.custom) {
+        if (api.custom || api.alertsEnabled || message.data.containsKey("sealed")) {
             val sealed = message.data["sealed"] ?: return
             val preview = api.preview(sealed) ?: return
             title = preview.title

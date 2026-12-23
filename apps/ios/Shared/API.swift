@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -43,7 +44,7 @@ struct PendingTab: Decodable, Identifiable {
 }
 
 struct EncryptedAlerts: Codable {
-    let key: Data
+    let key: Data? // Only present for pre-upgrade private registrations.
     let address: String
     let renewed: Date
 }
@@ -56,11 +57,12 @@ struct Connection: Codable {
     let server: String
     let token: String?
     var alerts: EncryptedAlerts?
+    var previewSeed: Data?
     var custom: Bool { server != Self.defaultServer }
 
     func preview(_ info: [AnyHashable: Any]) -> TabPreview? {
-        guard custom, token != nil, let alerts, let sealed = info["sealed"] as? String else { return nil }
-        return try? TabPreview.open(sealed, key: alerts.key)
+        guard token != nil, let sealed = info["sealed"] as? String else { return nil }
+        return try? TabPreview.open(sealed, seed: previewSeed, legacyKey: alerts?.key)
     }
 
     static func origin(_ input: String) -> String? {
@@ -141,20 +143,41 @@ enum API {
     }
 
     private struct Route: Decodable { let handle: String }
-    private struct Registration: Encodable { let handle: String; let key: Data }
 
-    static func setRelay(_ alerts: EncryptedAlerts?) async throws {
+    static func registerAlerts(address: String) async throws {
         var connection = try Credential.connection()
-        guard connection.custom, let token = connection.token else { throw OpenTabError.signedOut }
-        var registration: Registration?
-        if let alerts {
-            let route: Route = try await request("/api/relay/register", body: ["platform": "ios", "token": alerts.address])
-            registration = Registration(handle: route.handle, key: alerts.key)
+        guard let token = connection.token else { throw OpenTabError.signedOut }
+        let recipient: XWingMLKEM768X25519.PrivateKey
+        if let seed = connection.previewSeed {
+            recipient = try .init(seedRepresentation: seed, publicKey: nil)
+        } else {
+            // Persist before sending so a lost response never strands an accepted key.
+            recipient = try .generate()
+            connection.previewSeed = recipient.seedRepresentation
+            try Credential.save(connection)
         }
-        let body = try JSONEncoder().encode(["registration": registration])
-        let _: Success = try await send("/v1/relay", connection: connection, body: body)
+        var payload = ["publicKey": recipient.publicKey.rawRepresentation.base64EncodedString()]
+        if connection.custom {
+            let route: Route = try await request("/api/relay/register", body: ["platform": "ios", "token": address])
+            payload["handle"] = route.handle
+        } else {
+            payload["token"] = address
+        }
+        let _: Success = try await send("/v1/alerts", connection: connection, body: JSONEncoder().encode(payload))
         guard try Credential.connection().token == token else { return }
-        connection.alerts = alerts
+        connection.alerts = EncryptedAlerts(key: nil, address: address, renewed: Date())
+        try Credential.save(connection)
+    }
+
+    static func disableAlerts() async throws {
+        var connection = try Credential.connection()
+        guard let token = connection.token else { throw OpenTabError.signedOut }
+        let body: [String: String?] = [connection.custom ? "registration" : "token": nil]
+        let _: Success = try await send(connection.custom ? "/v1/relay" : "/v1/push",
+                                        connection: connection, body: JSONEncoder().encode(body))
+        guard try Credential.connection().token == token else { return }
+        connection.alerts = nil
+        connection.previewSeed = nil
         try Credential.save(connection)
     }
 
@@ -180,6 +203,9 @@ enum API {
         let (data, response) = try await URLSession.shared.data(for: request, delegate: NoRedirects())
         let code = (response as? HTTPURLResponse)?.statusCode
         if code == 401 && !registering { throw OpenTabError.signedOut }
+        if code == 404 && path == "/v1/alerts" && connection.custom {
+            throw OpenTabError.failed("Update your OpenTab Worker to enable encrypted alerts. Your inbox still works.")
+        }
         guard code == 200 else {
             let error = try? JSONDecoder().decode(Failure.self, from: data)
             throw OpenTabError.failed(error?.message ?? "OpenTab could not complete your request. Try again.")

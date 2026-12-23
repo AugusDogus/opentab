@@ -4,7 +4,7 @@ import AuthenticationServices
 import CryptoKit
 
 private extension Connection {
-    var receivesPush: Bool { !custom && token != nil }
+    var receivesPush: Bool { !custom && token != nil && alerts == nil }
 }
 
 @MainActor
@@ -171,7 +171,7 @@ struct Home: View {
         }
         .task { refresh() }
         .onChange(of: phase) { _, value in
-            if value == .active && !busy && (returningFromSettings || (custom && hasSession)) {
+            if value == .active && !busy && (returningFromSettings || hasSession) {
                 returningFromSettings = false
                 refresh()
             }
@@ -286,7 +286,7 @@ struct Home: View {
 
     private func devices(_ account: Profile) -> some View {
         VStack(spacing: 0) {
-            if custom {
+            if custom || !pending.isEmpty {
                 InboxView(tabs: pending) { tab in
                     perform {
                         try await API.update("/v1/ack", ["id": tab.id])
@@ -300,7 +300,7 @@ struct Home: View {
                 Button(relayEnabled ? "Turn off encrypted alerts" : "Enable encrypted alerts") {
                     perform {
                         if relayEnabled {
-                            try await API.setRelay(nil)
+                            try await API.disableAlerts()
                             relayEnabled = false
                             UNUserNotificationCenter.current().removeAllDeliveredNotifications()
                         } else {
@@ -386,7 +386,7 @@ struct Home: View {
     private func load() async throws {
         let result: Profile = try await API.request("/v1/profile")
         profile = result
-        if custom { pending = try await API.request("/v1/pending") }
+        pending = try await API.request("/v1/pending")
     }
 
     private func openNotification() {
@@ -421,11 +421,11 @@ struct Home: View {
                 } else if custom {
                     requestingRelay = false
                     if relayEnabled {
-                        try await API.setRelay(nil)
+                        try await API.disableAlerts()
                         relayEnabled = false
                     }
-                } else if profile?.devices.contains(where: { $0.id == profile?.current && $0.available }) == true {
-                    try await API.update("/v1/push", ["token": nil])
+                } else if connection.alerts != nil || profile?.devices.contains(where: { $0.id == profile?.current && $0.available }) == true {
+                    try await API.disableAlerts()
                     try await load()
                 }
             }
@@ -449,19 +449,15 @@ struct Home: View {
     }
 
     private func saveToken(_ token: String) async throws {
-        if custom {
-            defer { requestingRelay = false }
-            let connection = try Credential.connection()
-            guard requestingRelay || relayEnabled else { return }
-            if let alerts = connection.alerts, alerts.address == token,
-               Date().timeIntervalSince(alerts.renewed) < 7 * 86400 { return }
-            let key = connection.alerts?.key ?? SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-            try await API.setRelay(EncryptedAlerts(key: key, address: token, renewed: Date()))
-            relayEnabled = true
-            return
-        }
-        try await API.update("/v1/push", ["token": token])
-        try await load()
+        defer { requestingRelay = false }
+        let connection = try Credential.connection()
+        guard !custom || requestingRelay || relayEnabled else { return }
+        let available = profile?.devices.contains { $0.id == profile?.current && $0.available } == true
+        if let alerts = connection.alerts, alerts.key == nil, connection.previewSeed != nil,
+           alerts.address == token, available, Date().timeIntervalSince(alerts.renewed) < 7 * 86400 { return }
+        try await API.registerAlerts(address: token)
+        if custom { relayEnabled = true }
+        else { try await load() }
     }
 
     private func clear() throws {

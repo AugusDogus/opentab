@@ -43,7 +43,7 @@
             <ul>
               <li>Device type and model</li>
               <li>Device platform and registration name</li>
-              <li>Unique device identifiers for push notifications</li>
+              <li>Push notification tokens and public keys for encrypted previews</li>
               <li>Session information such as IP address and browser user agent</li>
             </ul>
 
@@ -89,9 +89,16 @@
 
             <h3>4.1 Tab Data</h3>
             <p>
-              On the hosted service, tab URLs and titles are processed in real time and delivered to your devices via push
-              notifications. Browser tabs are queued until opened or the receiving device is
-              removed. We do not maintain a permanent history of shared tabs on our servers.
+              OpenTab can read the URLs and titles it delivers. On updated phones, the hosted
+              service encrypts the preview for the receiving phone before sending it through
+              Apple or Google. These providers see delivery metadata. The phone retrieves
+              the link directly from OpenTab. Older app versions and devices that have yet to
+              register for encrypted previews may send titles and URLs through the push provider.
+            </p>
+            <p>
+              We queue tabs for phones using encrypted previews until opened or dismissed in
+              the app, for up to 24 hours. Browser tabs are queued until opened or the device
+              is removed or expires. We do not keep a permanent history of shared tabs.
             </p>
 
             <h3>4.2 Account Data</h3>

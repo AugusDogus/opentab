@@ -21,13 +21,23 @@ If your store version lacks the server picker, build the [extension](#browser-ex
 
 Browsers receive tabs live. Phones keep a **Received tabs** inbox on your Worker. Open or refresh the app to see it. Open or dismiss a tab to remove it. With alerts off, the private server does not contact OpenTab for delivery.
 
-Choose **Enable encrypted alerts** on a phone to use OpenTab’s relay. The official mobile builds use OpenTab’s APNs and Firebase credentials. The phone shares its push token with the relay and sends an opaque routing handle and a separate, device-generated preview key to your Worker. The Worker encrypts the title (or hostname) and tab ID with AES-256-GCM. The relay and push provider see the encrypted preview and routing metadata, including timing. The full URL stays on your server until the phone retrieves it. Titles can appear on the lock screen according to device settings.
+Choose **Enable encrypted alerts** on a phone to use OpenTab’s relay. The official mobile builds use OpenTab’s APNs and Firebase credentials. The phone shares its push token with the relay and sends an opaque routing handle and its X-Wing public key to your Worker. The Worker encrypts the title (or hostname) and tab ID with AES-256-GCM. The relay and push provider see the encrypted preview and routing metadata, including timing. The full URL stays on your server until the phone retrieves it. Titles can appear on the lock screen according to device settings.
 
 Tapping an alert retrieves the tab directly from your Worker. A failed push leaves it queued. Routing handles expire after 30 days and renew when you open the app after a week. Choose **Turn off encrypted alerts** to remove the registration from your server and the preview key from your phone. Already issued handles expire automatically.
+
+Existing self-hosters should update the Worker and apply its D1 migrations with `pnpm run deploy` before upgrading the apps. The new apps register a public key on the next launch if alerts were enabled. An outdated Worker can still serve the inbox.
 
 ### Optional GitHub sign-in
 
 Existing private GitHub deployments keep working. To use GitHub instead of a setup code, omit `SETUP_CODE`, [register a GitHub OAuth app](https://github.com/settings/applications/new) and append `/api/auth/callback/github` to your Worker origin for the callback. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, your verified primary GitHub email as `OWNER_EMAIL`, and a new `BETTER_AUTH_SECRET` from `openssl rand -hex 32` as Worker secrets. The two sign-in methods use separate accounts.
+
+## Notification privacy
+
+The mobile apps in this checkout enable encrypted previews automatically on the hosted service when you allow notifications. On a private Worker, alerts remain opt-in. Open the updated app once to register. Older hosted clients still receive titles and URLs through their push provider. Version 1.1 private clients use their existing shared AES key until upgraded.
+
+The phone keeps its private key in the iOS Keychain or encrypted under Android Keystore. For each alert the sending Worker uses X-Wing (ML-KEM-768 and X25519) and HKDF-SHA-256 to derive a fresh AES-256-GCM key. It sends only a padded, encrypted title and tab ID with the encapsulation, nonce and authentication tag. The phone decrypts the preview locally and fetches the URL over an authenticated connection. This protects notification content from push providers. The server handling your tabs can read their contents.
+
+On the hosted service, received tabs for updated phones expire after 24 hours at most. Open or dismiss a tab in the app to remove it sooner. If an alert fails, check **Received tabs**.
 
 ## Architecture
 
@@ -35,7 +45,7 @@ OpenTab follows [Rat Stack](https://ratstack.sh/) with a pnpm and Turborepo work
 
 - `packages/core` defines the Effect 4 HTTP API, schemas, typed failures and delivery service. Both native clients use the same JSON endpoints as the generated Effect client.
 - `apps/server` contains the Vite site and the Cloudflare Worker API. Better Auth runs sign-in in the system browser. A two-minute, single-use code binds each device to a locally generated verifier. The API stores a hash of the device credential. Sign-out removes that device and account deletion cascades to all devices.
-- `packages/db` contains the Drizzle schema and D1 migration. Each user’s Inbox Durable Object stores pending browser deliveries and self-hosted mobile deliveries in SQLite and manages live connections. A send queues one copy per recipient in a transaction, then signals the matching browser sockets. Each browser reads its own queue in arrival order, up to 50 tabs at a time. Acknowledging a tab removes it. Revoking or expiring a device clears its queue. Mobile delivery counts a successful APNs or FCM response as acceptance, not proof of opening.
+- `packages/db` contains the Drizzle schema and D1 migrations. Each user’s Inbox Durable Object stores pending browser and mobile deliveries in SQLite and manages live connections. A send queues one copy per recipient in a transaction, then signals the matching browser sockets. Each browser reads its own queue in arrival order, up to 50 tabs at a time. Acknowledging a tab removes it. Revoking or expiring a device clears its queue. A queued tab counts as accepted even if its alert fails. Older hosted mobile clients require a successful APNs or FCM response.
 - `apps/extension` uses Effect UI, XState with @xstate/effect, and a Manifest V3 module service worker for Helium and Chromium 116 or later.
 - `apps/android` is a Kotlin and Jetpack Compose Material 3 app for Android 8 and later.
 - `apps/ios` contains the SwiftUI app, share extension and notification service extension for iOS 26 and later. They share a Keychain access group.
@@ -95,7 +105,7 @@ The `opentab-api` Cloudflare Worker serves the Vite build from Workers Static As
 
 Cloudflare hosts DNS for `opentab.sh`. Keep the apex and `www` records proxied. The apex Worker route handles all paths and a Cloudflare Page Rule redirects `www` to the apex. Both records use the reserved address `192.0.2.1` because there is no origin server. Vercel remains the domain registrar.
 
-Every push to `main` runs [the deployment workflow](.github/workflows/deploy.yml). It runs `pnpm check`, publishes the Worker and website together, then verifies the production health endpoint and homepage. The GitHub environment `cloudflare-production` is restricted to `main` and supplies `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. The token needs Workers Scripts Write for the hosting account. Application secrets stay on Cloudflare.
+Apply pending D1 migrations to the hosted database before pushing schema-dependent changes. Every push to `main` runs [the deployment workflow](.github/workflows/deploy.yml). It runs `pnpm check`, publishes the Worker and website together, then verifies the production health endpoint and homepage. The GitHub environment `cloudflare-production` is restricted to `main` and supplies `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. The token needs Workers Scripts Write for the hosting account. Application secrets stay on Cloudflare.
 
 The workflow uses Wrangler versions and [the production configuration](apps/server/wrangler.production.jsonc). Manage routes, DNS, and database migrations separately. The original `opentab` Worker and Alchemy stack are separate resources. To check a build locally, run
 

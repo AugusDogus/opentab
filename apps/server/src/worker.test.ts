@@ -1,9 +1,10 @@
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { Response as WorkerResponse, Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { Schema } from "effect";
+import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js";
 import { jwtVerify } from "jose";
 import { Profile, Tab } from "@opentab/core/api";
 
@@ -55,6 +56,9 @@ const createRuntime = (owner?: string, pairing = false) =>
           case "https://opentab.sh/api/relay/send":
             previews.push(await request.text());
             return new WorkerResponse(null, { status: 503 });
+          case "https://api.sandbox.push.apple.com/3/device/" + "f".repeat(64):
+            notifications.push(await request.json());
+            return new WorkerResponse(null, { status: 503 });
           case "https://api.sandbox.push.apple.com/3/device/" + "a".repeat(64):
             notifications.push(await request.json());
             return WorkerResponse.json({});
@@ -95,16 +99,19 @@ const pending = async (token: string) =>
 
 async function migrate(instance: Miniflare) {
   const db = await instance.getD1Database("DB");
-  const migration = readFileSync(
-    new URL("../../../packages/db/migrations/0000_opentab.sql", import.meta.url),
-    "utf8",
-  );
-  for (const sql of migration.split("--> statement-breakpoint")) await db.prepare(sql.trim()).run();
+  const directory = new URL("../../../packages/db/migrations/", import.meta.url);
+  for (const file of readdirSync(directory)
+    .filter((f) => f.endsWith(".sql"))
+    .sort()) {
+    const migration = readFileSync(new URL(file, directory), "utf8");
+    for (const sql of migration.split("--> statement-breakpoint"))
+      await db.prepare(sql.trim()).run();
+  }
   return db;
 }
 beforeAll(async () => {
   const db = await migrate(runtime);
-  for (const id of ["alice", "bob", "push", "routing", "neighbor", "offline"]) {
+  for (const id of ["alice", "bob", "push", "routing", "neighbor", "offline", "hybrid"]) {
     await db
       .prepare("INSERT INTO user(id,name,email) VALUES (?,?,?)")
       .bind(id, id, id + "@example.org")
@@ -474,6 +481,124 @@ it("submits mobile notifications to FCM and APNs and keeps push tokens private",
   );
 });
 
+async function openHybrid(sealed: string, seed: Uint8Array) {
+  const bytes = Buffer.from(sealed, "base64");
+  expect(bytes.length).toBe(2172);
+  const shared = xwing.decapsulate(bytes.subarray(0, 1120), seed);
+  const root = await crypto.subtle.importKey("raw", new Uint8Array(shared), "HKDF", false, [
+    "deriveKey",
+  ]);
+  const key = await crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: new Uint8Array(32),
+      info: new TextEncoder().encode("opentab-preview-xwing-v1"),
+    },
+    root,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["decrypt"],
+  );
+  const data = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: bytes.subarray(1120, 1132) },
+    key,
+    bytes.subarray(1132),
+  );
+  return Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String, title: Schema.String }))(
+    JSON.parse(new TextDecoder().decode(data)),
+  );
+}
+
+it("encrypts hosted previews per phone, keeps links in the recipient inbox and prevents downgrade", async () => {
+  const browser = await register("hybrid", "browser");
+  const ios = await register("hybrid", "ios");
+  const android = await register("hybrid", "android");
+  const apple = xwing.keygen();
+  const google = xwing.keygen();
+  const token = "a".repeat(64);
+  const publicKey = Buffer.from(apple.publicKey).toString("base64");
+  const registration = { token, publicKey };
+  expect((await call("/v1/alerts", browser, registration)).status).toBe(400);
+  expect((await call("/v1/alerts", ios, { ...registration, publicKey: "short" })).status).toBe(400);
+  expect(
+    (
+      await call("/v1/alerts", ios, {
+        ...registration,
+        publicKey: Buffer.alloc(1216).toString("base64"),
+      })
+    ).status,
+  ).toBe(400);
+  expect((await call("/v1/push", ios, { token })).status).toBe(200);
+  expect((await call("/v1/alerts", ios, registration)).status).toBe(200);
+  expect((await call("/v1/push", ios, { token })).status).toBe(400);
+  expect(
+    (
+      await call("/v1/alerts", android, {
+        token: "b".repeat(128),
+        publicKey: Buffer.from(google.publicKey).toString("base64"),
+      })
+    ).status,
+  ).toBe(200);
+  const profile = await (await call("/v1/profile", browser)).text();
+  expect(profile).not.toContain(publicKey);
+  expect(profile).not.toContain(token);
+  const url = "https://example.org/" + "a".repeat(5000);
+  const title = "Private 🍎";
+  const offset = notifications.length;
+  expect(await (await call("/v1/send", browser, { url, title })).json()).toEqual({
+    accepted: 2,
+    failed: 0,
+  });
+  await vi.waitFor(() => expect(notifications.length).toBe(offset + 2));
+  const delivered = notifications.slice(offset);
+  const Alert = Schema.Struct({ sealed: Schema.String });
+  const Firebase = Schema.Struct({ message: Schema.Struct({ data: Alert }) });
+  const apns = delivered.find(Schema.is(Alert));
+  const fcm = delivered.find(Schema.is(Firebase));
+  if (!apns || !fcm) throw new Error("Expected both APNs and FCM previews");
+  for (const payload of delivered) {
+    const raw = JSON.stringify(payload);
+    expect(raw.length).toBeLessThan(4096);
+    expect(raw).not.toContain(title);
+    expect(raw).not.toContain("example.org");
+  }
+  await expect(openHybrid(apns.sealed, google.secretKey)).rejects.toThrow();
+  const first = await openHybrid(apns.sealed, apple.secretKey);
+  const second = await openHybrid(fcm.message.data.sealed, google.secretKey);
+  expect(first.title).toBe(title);
+  expect(second.title).toBe(title);
+  expect(first.id).not.toBe(second.id);
+  expect(await pending(ios)).toEqual([{ id: first.id, url, title }]);
+  expect(await (await call("/v1/received", android, { id: first.id })).json()).toBeNull();
+  expect((await call("/v1/ack", ios, { id: first.id })).status).toBe(200);
+  expect(await pending(ios)).toEqual([]);
+  // Rotate the token to a failing provider. An accepted tab stays queued without plaintext retries.
+  const target = (await getProfile(ios)).current;
+  expect((await call("/v1/alerts", ios, { token: "f".repeat(64), publicKey })).status).toBe(200);
+  expect(await (await call("/v1/send", browser, { url, target })).json()).toEqual({
+    accepted: 1,
+    failed: 0,
+  });
+  await vi.waitFor(() => expect(notifications.length).toBe(offset + 3));
+  const rotated = Schema.decodeUnknownSync(Alert)(notifications.at(-1));
+  const encapsulation = (sealed: string) => Buffer.from(sealed, "base64").subarray(0, 1120);
+  expect(encapsulation(rotated.sealed)).not.toEqual(encapsulation(apns.sealed));
+  const queued = await openHybrid(rotated.sealed, apple.secretKey);
+  expect(queued.title).toBe("example.org");
+  expect(await pending(ios)).toEqual([{ id: queued.id, url, title: null }]);
+  expect((await call("/v1/alerts", ios, registration)).status).toBe(200);
+  const replacement = await register("hybrid", "ios");
+  expect((await call("/v1/alerts", replacement, registration)).status).toBe(200);
+  expect(
+    (await getProfile(browser)).devices.filter((d) => d.platform === "ios" && d.available),
+  ).toHaveLength(1);
+  expect((await call("/v1/push", replacement, { token: null })).status).toBe(200);
+  expect(
+    (await getProfile(browser)).devices.filter((d) => d.platform === "ios" && d.available),
+  ).toHaveLength(0);
+});
+
 it("limits private grants to the verified owner and queues mobile tabs without push", async () => {
   const origin = "https://private.example.org";
   const instance = createRuntime("Sample@example.org");
@@ -680,8 +805,35 @@ it("pairs with a setup code and sends only encrypted previews through an opt-in 
       expect(JSON.stringify(delivered)).not.toContain(url);
       expect(JSON.stringify(delivered)).not.toContain(title);
     }
-    for (const device of [phone, android])
-      expect((await post("/v1/relay", { registration: null }, device)).status).toBe(200);
+    // Upgrade a private registration without sending its token or a decryption key to the Worker.
+    const hybrid = xwing.keygen();
+    const publicKey = Buffer.from(hybrid.publicKey).toString("base64");
+    const handle = handles[0];
+    expect((await post("/v1/alerts", { token: "a".repeat(64), publicKey }, phone)).status).toBe(
+      400,
+    );
+    expect((await post("/v1/alerts", { handle, publicKey }, phone)).status).toBe(200);
+    const registration = { handle, key: Buffer.from(key).toString("base64") };
+    expect((await post("/v1/relay", { registration }, phone)).status).toBe(400);
+    expect((await post("/v1/relay", { registration: null }, android)).status).toBe(200);
+    await post("/v1/send", { url }, sender);
+    await vi.waitFor(() => expect(previews).toHaveLength(3));
+    const raw = previews.at(-1) ?? "";
+    const packet = Schema.decodeUnknownSync(
+      Schema.Struct({ handle: Schema.String, sealed: Schema.String }),
+    )(JSON.parse(raw));
+    expect(packet.handle).toBe(handle);
+    expect(raw).not.toContain(publicKey);
+    expect(raw).not.toContain("private.example.org");
+    const preview = await openHybrid(packet.sealed, hybrid.secretKey);
+    expect(preview.title).toBe("private.example.org");
+    // The test relay returned 503. The link must still be accessible.
+    expect(await (await post("/v1/received", { id: preview.id }, phone)).json()).toMatchObject({
+      url,
+    });
+    expect((await call("/api/relay/send", "", packet)).status).toBe(204);
+    expect(notifications.at(-1)).toMatchObject({ sealed: packet.sealed });
+    expect((await post("/v1/relay", { registration: null }, phone)).status).toBe(200);
     await post("/v1/send", { url }, sender);
     expect(
       await (
@@ -689,8 +841,8 @@ it("pairs with a setup code and sends only encrypted previews through an opt-in 
           headers: { authorization: "Bearer " + phone },
         })
       ).json(),
-    ).toHaveLength(2);
-    expect(previews).toHaveLength(2);
+    ).toHaveLength(3);
+    expect(previews).toHaveLength(3);
   } finally {
     await instance.dispose();
   }

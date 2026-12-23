@@ -15,7 +15,6 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
-import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -64,40 +63,60 @@ class Api(context: Context) {
     }
 
     fun signedIn() = prefs.contains("token")
-    fun clear() { prefs.edit { remove("token"); remove("verifier"); remove("previewKey"); remove("renewed") } }
-    val relayEnabled get() = custom && signedIn() && prefs.contains("previewKey")
-    val needsRenewal get() = System.currentTimeMillis() - prefs.getLong("renewed", 0) > 7 * 86_400_000L
+    fun clear() {
+        prefs.edit {
+            remove("token"); remove("verifier"); remove("previewKey"); remove("previewSeed"); remove("renewed")
+        }
+    }
 
-    suspend fun registerRelay(address: String, enable: Boolean = false) = relayLock.withLock {
+    val alertsEnabled get() = signedIn() && (prefs.contains("previewKey") || prefs.contains("renewed"))
+    val needsRenewal get() = prefs.contains("previewKey") ||
+        System.currentTimeMillis() - prefs.getLong("renewed", 0) > 7 * 86_400_000L
+
+    suspend fun registerAlerts(address: String, enable: Boolean = false) = relayLock.withLock {
         withContext(Dispatchers.IO) {
             val session = prefs.getString("token", null) ?: throw SignedOut()
-            if (!custom || (!enable && !relayEnabled)) return@withContext
-            val secret = readSecret("previewKey") ?: Base64.encodeToString(
-                ByteArray(32).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP)
-            val registration = JSONObject(fetch("/api/relay/register",
-                JSONObject().put("platform", "android").put("token", address)))
+            if (custom && !enable && !alertsEnabled) return@withContext
+            val payload = if (custom) {
+                val route = JSONObject(fetch("/api/relay/register",
+                    JSONObject().put("platform", "android").put("token", address)))
+                JSONObject().put("handle", route.getString("handle"))
+            } else JSONObject().put("token", address)
             if (session != prefs.getString("token", null)) return@withContext
-            val payload = JSONObject().put("handle", registration.getString("handle")).put("key", secret)
-            fetch("/v1/relay", JSONObject().put("registration", payload), session)
+            // Keep the same seed if the server accepts the key but its response is lost.
+            val seed = readSecret("previewSeed") ?: PreviewKey.generate().also {
+                if (!prefs.edit().putString("previewSeed", protect(it)).commit())
+                    throw IOException("Could not save your notification key. Try again.")
+            }
+            payload.put("publicKey", PreviewKey.publicKey(seed))
+            fetch("/v1/alerts", payload, session)
             if (session == prefs.getString("token", null)) {
                 prefs.edit {
-                    putString("previewKey", protect(secret))
+                    remove("previewKey")
                     putLong("renewed", System.currentTimeMillis())
                 }
             }
         }
     }
 
-    suspend fun disableRelay() = relayLock.withLock {
-        if (!relayEnabled) return@withLock
-        request("/v1/relay", JSONObject().put("registration", JSONObject.NULL))
-        prefs.edit { remove("previewKey"); remove("renewed") }
+    suspend fun disableAlerts() = relayLock.withLock {
+        val session = prefs.getString("token", null) ?: throw SignedOut()
+        if (custom) fetch("/v1/relay", JSONObject().put("registration", JSONObject.NULL), session)
+        else fetch("/v1/push", JSONObject().put("token", JSONObject.NULL), session)
+        if (session == prefs.getString("token", null)) {
+            prefs.edit { remove("previewKey"); remove("previewSeed"); remove("renewed") }
+        }
     }
 
     fun preview(sealed: String): Preview? {
-        if (!relayEnabled) return null
+        if (!signedIn()) return null
         return runCatching {
-            val message = JSONObject(decryptPreview(readSecret("previewKey") ?: return null, sealed))
+            val data = when (sealed.length) {
+                2896 -> PreviewKey.open(readSecret("previewSeed") ?: return null, sealed)
+                1404 -> decryptPreview(readSecret("previewKey") ?: return null, sealed)
+                else -> return null
+            }
+            val message = JSONObject(data)
             Preview(message.getString("id"), message.getString("title"))
         }.getOrNull()
     }
@@ -128,10 +147,6 @@ class Api(context: Context) {
             Device(item.getString("id"), item.getString("name"), item.getBoolean("available"),
                 Platform.valueOf(item.getString("platform").uppercase()))
         })
-    }
-
-    suspend fun push(value: String?) {
-        if (!custom) request("/v1/push", JSONObject().put("token", value ?: JSONObject.NULL))
     }
 
     suspend fun pending(): List<PendingTab> {
@@ -169,6 +184,8 @@ class Api(context: Context) {
                 }
                 val status = connection.responseCode
                 if (status == 401 && !registering) throw SignedOut()
+                if (status == 404 && path == "/v1/alerts" && custom)
+                    throw IOException("Update your OpenTab Worker to enable encrypted alerts. Your inbox still works.")
                 if (status !in 200..299) {
                     val response = connection.errorStream?.bufferedReader()?.use { it.readText() }
                     val hint = response?.let { runCatching { JSONObject(it).getString("message") }.getOrNull() }

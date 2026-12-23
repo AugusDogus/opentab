@@ -24,6 +24,7 @@ export const device = sqliteTable(
     name: text("name").notNull(),
     tokenHash: text("token_hash").notNull().unique(),
     pushToken: text("push_token").unique(),
+    previewPublicKey: text("preview_public_key"),
     expiresAt: integer("expires_at").notNull(),
   },
   (table) => [index("device_owner").on(table.userId)],

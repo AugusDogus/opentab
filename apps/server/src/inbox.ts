@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, or, sql } from "drizzle-orm";
 import type { Send } from "@opentab/core/api";
 import { device, user } from "@opentab/db";
 import { sendPreview } from "./relay";
@@ -42,26 +42,37 @@ export class Inbox extends DurableObject<Env> {
           id: device.id,
           expires: device.expiresAt,
           registration: device.pushToken,
+          publicKey: device.previewPublicKey,
           platform: device.platform,
         })
         .from(device)
         .where(
           and(
             eq(device.userId, owner),
-            this.env.SELF_HOSTED === "true" ? undefined : eq(device.platform, "browser"),
+            this.env.SELF_HOSTED === "true"
+              ? undefined
+              : or(
+                  eq(device.platform, "browser"),
+                  and(isNotNull(device.previewPublicKey), isNotNull(device.pushToken)),
+                ),
             gt(device.expiresAt, Date.now()),
             sql`${device.id} IN (SELECT value FROM json_each(${JSON.stringify(targets)}))`,
           ),
         );
       if (!recipients.length) return 0;
       const storage = this.ctx.storage;
-      const next = Math.min(...recipients.map((d) => d.expires));
-      const alarm = await storage.getAlarm();
-      if (alarm === null || next < alarm) await storage.setAlarm(next);
+      const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
       const deliveries = recipients.map((recipient) => ({
         ...recipient,
+        expires:
+          recipient.platform === "browser" || this.env.SELF_HOSTED === "true"
+            ? recipient.expires
+            : Math.min(recipient.expires, expiresAt),
         tabId: crypto.randomUUID(),
       }));
+      const next = Math.min(...deliveries.map((d) => d.expires));
+      const alarm = await storage.getAlarm();
+      if (alarm === null || next < alarm) await storage.setAlarm(next);
       storage.transactionSync(() => {
         for (const { id, expires, tabId } of deliveries) {
           storage.sql.exec(
@@ -74,15 +85,13 @@ export class Inbox extends DurableObject<Env> {
           );
         }
       });
-      if (this.env.SELF_HOSTED === "true") {
-        for (const { registration, tabId, platform } of deliveries) {
-          if (!registration || platform === "browser") continue;
-          this.ctx.waitUntil(
-            sendPreview(registration, tabId, tab).catch(() => {
-              console.warn("Encrypted notification failed. Tab remains queued.");
-            }),
-          );
-        }
+      for (const { registration, publicKey, tabId, platform } of deliveries) {
+        if (!registration || platform === "browser") continue;
+        this.ctx.waitUntil(
+          sendPreview(this.env, platform, registration, publicKey, tabId, tab).catch(() => {
+            console.warn("Encrypted notification failed. Tab remains queued.");
+          }),
+        );
       }
       this.wake(recipients.map((d) => d.id));
       return recipients.length;

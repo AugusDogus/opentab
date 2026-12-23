@@ -8,6 +8,7 @@
     "migrate": "wrangler d1 migrations apply DB --local"
   },
   "dependencies": {
+    "@noble/post-quantum": "0.8.1",
     "@opentab/core": "workspace:*",
     "@opentab/db": "workspace:*",
     "better-auth": "1.7.30",

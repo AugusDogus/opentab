@@ -4,6 +4,7 @@ import { Problem, type Send, type Unavailable, type Platform } from "./api";
 export type Destination = {
   readonly id: string;
   readonly platform: typeof Platform.Type;
+  readonly encrypted?: boolean;
   readonly pushToken: string | null;
 };
 export class DeliveryService extends Context.Service<
@@ -30,16 +31,15 @@ export const send = Effect.fn("send")(function* (source: string, tab: Send) {
     return yield* new Problem({ message: "Choose another device signed in to your account." });
   let accepted = 0;
   let failure: Unavailable | undefined;
-  const queued = targets
-    .filter((d) => service.queueMobile || d.platform === "browser")
-    .map((d) => d.id);
+  const queues = (d: Destination) => service.queueMobile || d.platform === "browser" || d.encrypted;
+  const queued = targets.filter(queues).map((d) => d.id);
   if (queued.length) {
     const result = yield* Effect.result(service.enqueue(queued, tab));
     if (result._tag === "Success") accepted = result.success;
     else failure = result.failure;
   }
   for (const target of targets) {
-    if (service.queueMobile || target.platform === "browser" || !target.pushToken) continue;
+    if (queues(target) || target.platform === "browser" || !target.pushToken) continue;
     const result = yield* Effect.result(service.notify(target.platform, target.pushToken, tab));
     if (result._tag === "Success") accepted++;
     else failure = result.failure;

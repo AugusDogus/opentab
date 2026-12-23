@@ -1,0 +1,1 @@
+ALTER TABLE `device` ADD `preview_public_key` text;

@@ -3,6 +3,7 @@ import { EncryptJWT, jwtDecrypt } from "jose";
 import { RelayRegistration, type Send } from "@opentab/core/api";
 import { digest } from "./auth";
 import type { Env } from "./env";
+import { sealPreview } from "./preview";
 import { sendEncrypted } from "./push";
 
 const Address = Schema.Union([
@@ -15,9 +16,10 @@ const Address = Schema.Union([
     token: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_:.-]{64,1024}$/)),
   }),
 ]);
+export const validAddress = Schema.is(Address);
 const Envelope = Schema.Struct({
   handle: RelayRegistration.fields.handle,
-  sealed: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9+/]{1403}=$/)),
+  sealed: Schema.String.check(Schema.isPattern(/^(?:[A-Za-z0-9+/]{1403}=|[A-Za-z0-9+/]{2896})$/)),
 });
 const encoder = new TextEncoder();
 const audience = "opentab-push-v1";
@@ -59,7 +61,7 @@ export async function relay(request: Request, env: Env, path: string) {
   }
   const input: unknown = await request.json().catch(() => null);
   const key = await routingKey(env.BETTER_AUTH_SECRET);
-  if (path === "/api/relay/register" && Schema.is(Address)(input)) {
+  if (path === "/api/relay/register" && validAddress(input)) {
     const handle = await new EncryptJWT({ platform: input.platform, token: input.token })
       .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
       .setAudience(audience)
@@ -78,38 +80,41 @@ export async function relay(request: Request, env: Env, path: string) {
     ({ payload }) => payload,
     () => null,
   );
-  if (!Schema.is(Address)(address)) return invalid();
+  if (!validAddress(address)) return invalid();
   if (!(await env.RELAY_LIMIT.limit({ key: "device:" + (await digest(address.token)) })).success)
     return limited();
   const sent = await sendEncrypted(env, address.platform, address.token, input.sealed);
   return new Response(null, { status: sent ? 204 : 502 });
 }
 
-// Private Worker only. The URL stays in the inbox. Pad previews to hide title length.
-export async function sendPreview(registration: string, id: string, tab: Send) {
+export async function sendPreview(
+  env: Env,
+  platform: "ios" | "android",
+  registration: string,
+  publicKey: string | null,
+  id: string,
+  tab: Send,
+) {
+  if (publicKey !== null) {
+    const sealed = await sealPreview({ publicKey }, id, tab);
+    if (env.SELF_HOSTED === "true") return forward(registration, sealed);
+    if (!(await sendEncrypted(env, platform, registration, sealed)))
+      throw new Error("Push provider rejected preview");
+    return;
+  }
+  if (env.SELF_HOSTED !== "true") throw new Error("Missing public key");
   const saved: unknown = JSON.parse(registration);
   if (!Schema.is(RelayRegistration)(saved)) throw new Error("Invalid relay registration");
-  const key = await crypto.subtle.importKey(
-    "raw",
-    Uint8Array.from(atob(saved.key), (c) => c.charCodeAt(0)),
-    "AES-GCM",
-    false,
-    ["encrypt"],
-  );
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const title = Array.from(tab.title?.trim() || new URL(tab.url).hostname)
-    .slice(0, 150)
-    .join("");
-  const message = new Uint8Array(1024).fill(32);
-  message.set(encoder.encode(JSON.stringify({ id, title })));
-  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, message);
-  const sealed = btoa(String.fromCharCode(...iv, ...new Uint8Array(encrypted)));
+  return forward(saved.handle, await sealPreview(saved, id, tab));
+}
+
+async function forward(handle: string, sealed: string) {
   const response = await fetch("https://opentab.sh/api/relay/send", {
     method: "POST",
     redirect: "manual",
     signal: AbortSignal.timeout(10000),
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ handle: saved.handle, sealed }),
+    body: JSON.stringify({ handle, sealed }),
   });
   if (!response.ok) throw new Error("Relay rejected preview");
 }

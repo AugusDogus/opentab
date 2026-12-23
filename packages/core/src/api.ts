@@ -75,6 +75,14 @@ export const Api = HttpApi.make("OpenTab").add(
       success: ok,
       error,
     }),
+    Endpoint.post("alerts", "/v1/alerts", {
+      payload: Schema.Union([
+        Schema.Struct({ token: Schema.NonEmptyString, publicKey: Schema.String }),
+        Schema.Struct({ handle: RelayRegistration.fields.handle, publicKey: Schema.String }),
+      ]),
+      success: ok,
+      error,
+    }),
     Endpoint.post("relay", "/v1/relay", {
       payload: Schema.Struct({ registration: Schema.NullOr(RelayRegistration) }),
       success: ok,

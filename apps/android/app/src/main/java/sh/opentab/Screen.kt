@@ -178,8 +178,8 @@ private fun Header(profile: Profile, server: String, onRemove: (Device) -> Unit,
 
 @Composable
 private fun Devices(profile: Profile, model: Home, notifications: () -> Unit, onRemove: (Device) -> Unit, onHelp: () -> Unit) {
+    if (model.custom || model.pending.isNotEmpty()) Inbox(model)
     if (model.custom) {
-        Inbox(model)
         Text("Optional encrypted alerts use OpenTab’s relay. It sees your push token and timing. Your server encrypts the title and keeps the link.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick = { if (model.relayEnabled) model.disableRelay() else notifications() }, enabled = !model.busy) {

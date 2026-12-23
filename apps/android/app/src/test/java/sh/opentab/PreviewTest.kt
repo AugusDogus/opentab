@@ -8,6 +8,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PreviewTest {
+    @Test fun opensWorkerXWingPreview() {
+        // Worker sealPreview fixture with a deterministic, test-only seed.
+        val seed = Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })
+        val sealed = requireNotNull(javaClass.getResource("/preview.txt")).readText().trim()
+        assertEquals(1216, Base64.getDecoder().decode(PreviewKey.publicKey(seed)).size)
+        assertEquals("""{"id":"abc","title":"🍎 Private tab"}""", PreviewKey.open(seed, sealed))
+        assertTrue(runCatching { PreviewKey.open(PreviewKey.generate(), sealed) }.isFailure)
+        val bytes = Base64.getDecoder().decode(sealed)
+        bytes[1200]++
+        assertTrue(runCatching { PreviewKey.open(seed, Base64.getEncoder().encodeToString(bytes)) }.isFailure)
+        assertTrue(runCatching { PreviewKey.open(seed, sealed.take(1404)) }.isFailure)
+    }
+
     @Test fun authenticatesPaddedPreviewsBeforeDisplaying() {
         val key = ByteArray(32) { it.toByte() }
         val iv = ByteArray(12) { it.toByte() }
