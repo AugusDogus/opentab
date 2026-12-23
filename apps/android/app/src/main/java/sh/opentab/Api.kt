@@ -7,6 +7,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -28,6 +29,14 @@ class Api(context: Context) {
                 .setBlockModes("GCM").setEncryptionPaddings("NoPadding").build())
             generateKey()
         }
+    }
+
+    val server get() = prefs.getString("server", null) ?: BuildConfig.SERVER
+    val custom get() = server != BuildConfig.SERVER
+
+    fun selectServer(origin: String) {
+        require(serverOrigin(origin) == origin && !signedIn())
+        prefs.edit { clear(); putString("server", origin) }
     }
 
     var verifier: String?
@@ -52,13 +61,13 @@ class Api(context: Context) {
         }
 
     fun signedIn() = prefs.contains("token")
-    fun clear() { prefs.edit { clear() } }
+    fun clear() { prefs.edit { remove("token"); remove("verifier") } }
 
     suspend fun exchange(code: String) {
         val proof = verifier ?: throw IOException("Sign in again from this device.")
         val result = request("/api/exchange", JSONObject().put("code", code).put("verifier", proof)
             .put("name", android.os.Build.MODEL))
-        token = result.getString("token")
+        withContext(Dispatchers.IO) { token = result.getString("token") }
         verifier = null
     }
 
@@ -72,33 +81,51 @@ class Api(context: Context) {
         })
     }
 
-    suspend fun push(value: String?) = request("/v1/push", JSONObject().put("token", value ?: JSONObject.NULL))
+    suspend fun push(value: String?) {
+        if (!custom) request("/v1/push", JSONObject().put("token", value ?: JSONObject.NULL))
+    }
 
-    suspend fun request(path: String, body: JSONObject? = null) = withContext(Dispatchers.IO) {
-        val connection = URL(BuildConfig.SERVER + path).openConnection() as HttpURLConnection
-        try {
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = 15000
-            connection.readTimeout = 20000
-            if (path.startsWith("/v1/")) {
-                val credential = token ?: throw SignedOut()
-                connection.setRequestProperty("Authorization", "Bearer $credential")
+    suspend fun pending(): List<PendingTab> {
+        val tabs = JSONArray(fetch("/v1/pending"))
+        return List(tabs.length()) { i ->
+            val tab = tabs.getJSONObject(i)
+            val url = notificationLink(tab.getString("url")) ?: throw IOException("The server returned an invalid link.")
+            PendingTab(tab.getString("id"), url, if (tab.isNull("title")) null else tab.getString("title"))
+        }
+    }
+
+    suspend fun request(path: String, body: JSONObject? = null) = JSONObject(fetch(path, body))
+
+    private suspend fun fetch(path: String, body: JSONObject? = null): String {
+        val origin = server
+        return withContext(Dispatchers.IO) {
+            val credential = if (path.startsWith("/v1/")) token ?: throw SignedOut() else null
+            if (origin != server || (path == "/v1/push" && origin != BuildConfig.SERVER)) throw SignedOut()
+            val connection = URL(origin + path).openConnection() as? HttpURLConnection
+                ?: throw IOException("Invalid OpenTab server address.")
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 15000
+                connection.readTimeout = 20000
+                if (credential != null) {
+                    connection.setRequestProperty("Authorization", "Bearer $credential")
+                }
+                if (body != null) {
+                    connection.doOutput = true
+                    connection.setRequestProperty("Content-Type", "application/json")
+                    connection.outputStream.use { it.write(body.toString().toByteArray()) }
+                }
+                val status = connection.responseCode
+                if (status == 401) throw SignedOut()
+                if (status !in 200..299) {
+                    val response = connection.errorStream?.bufferedReader()?.use { it.readText() }
+                    val hint = response?.let { runCatching { JSONObject(it).getString("message") }.getOrNull() }
+                    throw IOException(hint ?: "OpenTab returned $status. Try again.")
+                }
+                connection.inputStream.bufferedReader().use { it.readText() }
+            } finally {
+                connection.disconnect()
             }
-            if (body != null) {
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.outputStream.use { it.write(body.toString().toByteArray()) }
-            }
-            val status = connection.responseCode
-            if (status == 401) throw SignedOut()
-            if (status !in 200..299) {
-                val response = connection.errorStream?.bufferedReader()?.use { it.readText() }
-                val hint = response?.let { runCatching { JSONObject(it).getString("message") }.getOrNull() }
-                throw IOException(hint ?: "OpenTab returned $status. Try again.")
-            }
-            JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-        } finally {
-            connection.disconnect()
         }
     }
 }

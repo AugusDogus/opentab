@@ -3,6 +3,8 @@ package sh.opentab
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,7 +63,7 @@ fun Screen(model: Home, signIn: (String) -> Unit, notifications: () -> Unit, clo
                 Box(Modifier.fillMaxWidth().height(height)) {
                     Image(painterResource(R.drawable.sky), null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
                     if (profile != null) {
-                        Header(profile, onRemove = { dialog = Dialog.Remove(it) }, onDelete = { dialog = Dialog.Delete })
+                        Header(profile, model.server, onRemove = { dialog = Dialog.Remove(it) }, onDelete = { dialog = Dialog.Delete })
                         val ready = profile.destinations.isNotEmpty()
                         Button(onClick = { if (ready) model.compose() else model.reload(sync = true) }, enabled = !model.busy,
                             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 55.dp).heightIn(min = 54.dp),
@@ -84,8 +86,11 @@ fun Screen(model: Home, signIn: (String) -> Unit, notifications: () -> Unit, clo
                         when {
                             profile != null -> Devices(profile, model, notifications,
                                 onRemove = { dialog = Dialog.Remove(it) }, onHelp = { dialog = Dialog.Help })
-                            model.signedIn -> if (!model.busy) Button(onClick = { model.reload() }) { Text("Try again") }
-                            else -> Login(signIn, !model.busy)
+                            model.signedIn -> if (!model.busy) {
+                                Button(onClick = { model.reload() }) { Text("Try again") }
+                                TextButton(onClick = model::clear) { Text("Disconnect locally") }
+                            }
+                            else -> Login(signIn, model)
                         }
                     }
                 }
@@ -140,7 +145,7 @@ fun Screen(model: Home, signIn: (String) -> Unit, notifications: () -> Unit, clo
 }
 
 @Composable
-private fun Header(profile: Profile, onRemove: (Device) -> Unit, onDelete: () -> Unit) {
+private fun Header(profile: Profile, server: String, onRemove: (Device) -> Unit, onDelete: () -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 22.dp, vertical = 10.dp),
@@ -155,7 +160,9 @@ private fun Header(profile: Profile, onRemove: (Device) -> Unit, onDelete: () ->
             }
             DropdownMenu(expanded, { expanded = false }) {
                 DropdownMenuItem(text = { Text(profile.name) }, enabled = false, onClick = {})
-                DropdownMenuItem(text = { Text("Privacy policy") }, onClick = {
+                if (server != BuildConfig.SERVER) {
+                    DropdownMenuItem(text = { Text(server) }, enabled = false, onClick = {})
+                } else DropdownMenuItem(text = { Text("Privacy policy") }, onClick = {
                     expanded = false
                     uriHandler.openUri("${BuildConfig.SERVER}/privacy/")
                 })
@@ -171,6 +178,7 @@ private fun Header(profile: Profile, onRemove: (Device) -> Unit, onDelete: () ->
 
 @Composable
 private fun Devices(profile: Profile, model: Home, notifications: () -> Unit, onRemove: (Device) -> Unit, onHelp: () -> Unit) {
+    if (model.custom) Inbox(model)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("Your devices", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 23.sp, letterSpacing = (-.6).sp)
         IconButton(onClick = { model.reload(sync = true) }, enabled = !model.busy) {
@@ -210,7 +218,7 @@ private fun Devices(profile: Profile, model: Home, notifications: () -> Unit, on
             }
         }
     }
-    if (profile.devices.none { it.id == profile.current && it.available }) {
+    if (!model.custom && profile.devices.none { it.id == profile.current && it.available }) {
         FilledTonalButton(onClick = notifications, enabled = !model.busy) { Text("Enable notifications") }
     }
     if (profile.destinations.isEmpty()) {
@@ -251,14 +259,16 @@ fun ErrorText(text: String) {
 }
 
 @Composable
-private fun Login(signIn: (String) -> Unit, ready: Boolean) {
+private fun Login(signIn: (String) -> Unit, model: Home) {
+    val ready = !model.busy
+    var editing by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     Spacer(Modifier.height(14.dp))
     Brand(MaterialTheme.colorScheme.onSurface, true)
     Text("Send tabs between your phone and computer.", Modifier.widthIn(max = 290.dp).padding(top = 12.dp, bottom = 28.dp),
         color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, fontSize = 18.sp, lineHeight = 25.sp)
-    listOf("Google" to R.drawable.google, "Apple" to R.drawable.apple, "GitHub" to R.drawable.github).forEach { (provider, icon) ->
-        val primary = provider == "Google"
+    listOf("Google" to R.drawable.google, "Apple" to R.drawable.apple, "GitHub" to R.drawable.github).filter { !model.custom || it.first == "GitHub" }.forEach { (provider, icon) ->
+        val primary = model.custom || provider == "Google"
         Button(onClick = { signIn(provider.lowercase()) }, enabled = ready, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (primary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = .065f),
@@ -269,7 +279,13 @@ private fun Login(signIn: (String) -> Unit, ready: Boolean) {
         }
         Spacer(Modifier.height(12.dp))
     }
-    TextButton(onClick = { uriHandler.openUri("${BuildConfig.SERVER}/privacy/") }) { Text("Privacy policy") }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!model.custom) TextButton(onClick = { uriHandler.openUri("${BuildConfig.SERVER}/privacy/") }) { Text("Privacy policy") }
+        TextButton(onClick = { editing = true }, enabled = ready) {
+            Text(if (model.custom) model.server else "Use your own server")
+        }
+    }
+    if (editing) ServerSettings(model) { editing = false }
 }
 
 @Composable
@@ -278,5 +294,52 @@ private fun Brand(color: Color, large: Boolean) {
         Image(painterResource(R.drawable.icon), null, Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)))
         Text("OpenTab", color = color, fontWeight = FontWeight.Bold,
             fontSize = if (large) 38.sp else 28.sp, letterSpacing = (-1).sp)
+    }
+}
+
+@Composable
+private fun ServerSettings(model: Home, close: () -> Unit) {
+    var value by remember { mutableStateOf(model.server) }
+    val origin = serverOrigin(value)
+    AlertDialog(onDismissRequest = close, title = { Text("Server") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Only use a server you trust. It can see your tabs. Use the same address on every device. On private servers, open OpenTab or refresh to receive tabs.")
+            OutlinedTextField(value, onValueChange = { value = it }, label = { Text("HTTPS address") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                isError = origin == null, singleLine = true,
+                supportingText = { if (origin == null) Text("Enter an HTTPS address without a path, credentials, query or fragment.") })
+            TextButton(onClick = { value = BuildConfig.SERVER }) { Text("Use default server") }
+        }
+    }, confirmButton = {
+        TextButton(enabled = origin != null && !model.busy, onClick = {
+            if (origin != null) { model.selectServer(origin); close() }
+        }) { Text("Save") }
+    }, dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
+}
+
+@Composable
+private fun Inbox(model: Home) {
+    val uri = LocalUriHandler.current
+    Column(Modifier.fillMaxWidth().padding(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Received tabs", fontWeight = FontWeight.Bold, fontSize = 23.sp)
+        if (model.pending.isEmpty()) Text("Open the app or refresh to check for tabs.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        model.pending.forEach { tab ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).clickable(enabled = !model.busy) {
+                    try {
+                        uri.openUri(tab.url)
+                        model.acknowledge(tab)
+                    } catch (_: IllegalArgumentException) {
+                        model.message = "No browser could open this tab."
+                    }
+                }.padding(vertical = 10.dp)) {
+                    Text(tab.title ?: tab.url, maxLines = 1, color = MaterialTheme.colorScheme.primary)
+                    Text(java.net.URI(tab.url).host.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                }
+                IconButton(enabled = !model.busy, onClick = { model.acknowledge(tab) }) {
+                    Icon(Icons.Default.Close, "Dismiss tab")
+                }
+            }
+        }
     }
 }

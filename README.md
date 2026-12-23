@@ -2,13 +2,28 @@
 
 Send a web page to another device. In Helium, use the toolbar popup or the page context menu to send to one device or all of them. On Android and iOS, choose OpenTab in the system share sheet. Tap a notification to open the link on a phone.
 
+## Run your own server
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/AugusDogus/opentab)
+
+Keep your devices and tabs in your own Cloudflare account. The button provisions a Worker, D1 database and SQLite Durable Objects. You supply a GitHub OAuth app so only your verified account can connect devices. No OpenTab account or push credentials are needed.
+
+1. Click **Deploy to Cloudflare**. Pick a Worker name and note its HTTPS address, for example `https://opentab.example.workers.dev`.
+2. [Register a GitHub OAuth app](https://github.com/settings/applications/new) with that address as its homepage. For the authorization callback URL, append `/api/auth/callback/github` to the address.
+3. In Cloudflare, enter the app’s `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, your verified GitHub email as `OWNER_EMAIL`, and a new `BETTER_AUTH_SECRET` generated with `openssl rand -hex 32`. Keep these secrets out of Git. Use the repository root, `pnpm build` and `pnpm run deploy`. The deploy script applies D1 migrations before publishing.
+4. Open the Worker URL. On each device, sign out of OpenTab, choose **Use your own server**, enter the same HTTPS address and continue with GitHub. The extension requests access to that host. To switch back, sign out and choose **Use default server**.
+
+If your store version lacks the server picker, build the [extension](#browser-extension), [Android app](#android) or [iOS app](#ios) from this checkout. Keep the default build settings and enter your Worker address in the app. Changing servers starts a separate session and does not transfer devices or tabs.
+
+Browsers receive tabs live. On a private server, open or refresh the phone app to see **Received tabs**. Open or dismiss a tab to remove it from the queue. Private delivery skips APNs and Firebase push. Your server can read the titles and URLs you send and open links in connected browsers, so use one you trust.
+
 ## Architecture
 
 OpenTab follows [Rat Stack](https://ratstack.sh/) with a pnpm and Turborepo workspace.
 
 - `packages/core` defines the Effect 4 HTTP API, schemas, typed failures and delivery service. Both native clients use the same JSON endpoints as the generated Effect client.
 - `apps/server` contains the Vite site and the Cloudflare Worker API. Better Auth runs sign-in in the system browser. A two-minute, single-use code binds each device to a locally generated verifier. The API stores a hash of the device credential. Sign-out removes that device and account deletion cascades to all devices.
-- `packages/db` contains the Drizzle schema and D1 migration. Each user’s Inbox Durable Object stores pending browser deliveries in SQLite and manages live connections. A send queues one copy per recipient in a transaction, then signals the matching browser sockets. Each browser reads its own queue in arrival order, up to 50 tabs at a time. Acknowledging a tab removes it. Revoking or expiring a device clears its queue. Mobile delivery counts a successful APNs or FCM response as acceptance, not proof of opening.
+- `packages/db` contains the Drizzle schema and D1 migration. Each user’s Inbox Durable Object stores pending browser deliveries and self-hosted mobile deliveries in SQLite and manages live connections. A send queues one copy per recipient in a transaction, then signals the matching browser sockets. Each browser reads its own queue in arrival order, up to 50 tabs at a time. Acknowledging a tab removes it. Revoking or expiring a device clears its queue. Mobile delivery counts a successful APNs or FCM response as acceptance, not proof of opening.
 - `apps/extension` uses Effect UI, XState with @xstate/effect, and a Manifest V3 module service worker for Helium and Chromium 116 or later.
 - `apps/android` is a Kotlin and Jetpack Compose Material 3 app for Android 8 and later.
 - `apps/ios` is a SwiftUI Liquid Glass app and share extension for iOS 26 and later. They share a Keychain access group.
@@ -43,18 +58,20 @@ A disconnect triggers a retry after five seconds. A one-minute alarm can restart
 
 ### Android
 
-Use Android Studio, JDK 17 and Android SDK 36. Add the Firebase configuration for sh.opentab at apps/android/app/google-services.json to receive notifications. Builds without this file can still send. Configure the matching Firebase service account and enable FCM HTTP v1 on the server.
+Use Android Studio, JDK 17 and Android SDK 36. For notifications on the hosted service, add the Firebase configuration for sh.opentab at apps/android/app/google-services.json. Private servers use the in-app inbox and need no Firebase configuration.
 
 ```sh
 cd apps/android
-./gradlew testDebugUnitTest lintDebug assembleDebug -PopenTabServer=https://your-development-host
+./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
 ### iOS
 
 Open apps/ios/OpenTab.xcodeproj with Xcode 27 or later. Build App Store and TestFlight archives with the iOS 27 SDK or later. Keep the deployment target at iOS 26.0 for both the app and the share extension.
 
-Select a team for both targets. Set OPENTAB_SERVER for both to your HTTPS development origin. Enable Push Notifications on sh.opentab and Keychain Sharing for both sh.opentab and sh.opentab.share-extension using the group sh.opentab.shared with your app identifier prefix.
+Select a team for both targets. Enable Push Notifications on sh.opentab and Keychain Sharing for both sh.opentab and sh.opentab.share-extension using the group sh.opentab.shared with your app identifier prefix.
+
+The following Apple service credentials are only needed if you operate a server with Apple sign-in or push notifications.
 
 For Sign in with Apple, set APPLE_CLIENT_ID to the web Services ID and configure APPLE_TEAM_ID, APPLE_KEY_ID and APPLE_PRIVATE_KEY. The Worker signs one-day client secrets automatically. A manually generated APPLE_CLIENT_SECRET is supported when the signing key is absent.
 

@@ -13,61 +13,65 @@ const playReview = randomUUID().replaceAll("-", "");
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const appleKey = generateKeyPairSync("ec", { namedCurve: "P-256" });
 let appleSecret: string | null = null;
-const runtime = new Miniflare(
-  convertV4MiniflareOptions({
-    modules: true,
-    scriptPath: fileURLToPath(new URL("../build/worker.js", import.meta.url)),
-    compatibilityDate: "2026-10-01",
-    compatibilityFlags: ["nodejs_compat"],
-    d1Databases: ["DB"],
-    durableObjects: { INBOX: { className: "Inbox", useSQLite: true } },
-    bindings: {
-      BETTER_AUTH_URL: "https://test.local",
-      BETTER_AUTH_SECRET: randomUUID(),
-      REVIEW_CODE_HASHES: [hash(appleReview), hash(playReview)].join(","),
-      GITHUB_CLIENT_ID: "fixture",
-      GITHUB_CLIENT_SECRET: "fixture",
-      APPLE_CLIENT_ID: "test.web",
-      APPLE_TEAM_ID: "test-team",
-      APPLE_KEY_ID: "sign-in",
-      APPLE_PRIVATE_KEY: appleKey.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-      APNS_ENVIRONMENT: "development",
-      APNS_TEAM_ID: "test",
-      APNS_KEY_ID: "test",
-      APNS_PRIVATE_KEY: generateKeyPairSync("ec", { namedCurve: "P-256" })
-        .privateKey.export({ type: "pkcs8", format: "pem" })
-        .toString(),
-      FCM_PROJECT_ID: "test",
-      FCM_CLIENT_EMAIL: "push@example.org",
-      FCM_PRIVATE_KEY: generateKeyPairSync("rsa", { modulusLength: 2048 })
-        .privateKey.export({ type: "pkcs8", format: "pem" })
-        .toString(),
-    },
-    async outboundService(request) {
-      switch (request.url) {
-        case "https://appleid.apple.com/auth/token":
-          appleSecret = new URLSearchParams(await request.text()).get("client_secret");
-          return WorkerResponse.json({ error: "invalid_grant" }, { status: 400 });
-        case "https://github.com/login/oauth/access_token":
-          return WorkerResponse.json({ access_token: "mock", token_type: "bearer" });
-        case "https://api.github.com/user":
-          return WorkerResponse.json({ id: 42, login: "sample", email: "sample@example.org" });
-        case "https://api.github.com/user/emails":
-          return WorkerResponse.json([
-            { email: "sample@example.org", verified: true, primary: true },
-          ]);
-        case "https://oauth2.googleapis.com/token":
-          return WorkerResponse.json({ access_token: "push" });
-        case "https://fcm.googleapis.com/v1/projects/test/messages:send":
-        case "https://api.sandbox.push.apple.com/3/device/abc123":
-          notifications.push(await request.json());
-          return WorkerResponse.json({});
-        default:
-          throw new Error("Unexpected outbound request");
-      }
-    },
-  }),
-);
+const createRuntime = (owner?: string) =>
+  new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      scriptPath: fileURLToPath(new URL("../build/worker.js", import.meta.url)),
+      compatibilityDate: "2026-10-01",
+      compatibilityFlags: ["nodejs_compat"],
+      d1Databases: ["DB"],
+      durableObjects: { INBOX: { className: "Inbox", useSQLite: true } },
+      bindings: {
+        ...(owner === undefined
+          ? { BETTER_AUTH_URL: "https://test.local" }
+          : { SELF_HOSTED: "true", OWNER_EMAIL: owner }),
+        BETTER_AUTH_SECRET: randomUUID(),
+        REVIEW_CODE_HASHES: [hash(appleReview), hash(playReview)].join(","),
+        GITHUB_CLIENT_ID: "fixture",
+        GITHUB_CLIENT_SECRET: "fixture",
+        APPLE_CLIENT_ID: "test.web",
+        APPLE_TEAM_ID: "test-team",
+        APPLE_KEY_ID: "sign-in",
+        APPLE_PRIVATE_KEY: appleKey.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+        APNS_ENVIRONMENT: "development",
+        APNS_TEAM_ID: "test",
+        APNS_KEY_ID: "test",
+        APNS_PRIVATE_KEY: generateKeyPairSync("ec", { namedCurve: "P-256" })
+          .privateKey.export({ type: "pkcs8", format: "pem" })
+          .toString(),
+        FCM_PROJECT_ID: "test",
+        FCM_CLIENT_EMAIL: "push@example.org",
+        FCM_PRIVATE_KEY: generateKeyPairSync("rsa", { modulusLength: 2048 })
+          .privateKey.export({ type: "pkcs8", format: "pem" })
+          .toString(),
+      },
+      async outboundService(request) {
+        switch (request.url) {
+          case "https://appleid.apple.com/auth/token":
+            appleSecret = new URLSearchParams(await request.text()).get("client_secret");
+            return WorkerResponse.json({ error: "invalid_grant" }, { status: 400 });
+          case "https://github.com/login/oauth/access_token":
+            return WorkerResponse.json({ access_token: "mock", token_type: "bearer" });
+          case "https://api.github.com/user":
+            return WorkerResponse.json({ id: 42, login: "sample", email: "sample@example.org" });
+          case "https://api.github.com/user/emails":
+            return WorkerResponse.json([
+              { email: "sample@example.org", verified: true, primary: true },
+            ]);
+          case "https://oauth2.googleapis.com/token":
+            return WorkerResponse.json({ access_token: "push" });
+          case "https://fcm.googleapis.com/v1/projects/test/messages:send":
+          case "https://api.sandbox.push.apple.com/3/device/abc123":
+            notifications.push(await request.json());
+            return WorkerResponse.json({});
+          default:
+            throw new Error("Unexpected outbound request");
+        }
+      },
+    }),
+  );
+const runtime = createRuntime();
 const call = (path: string, token: string, body?: Record<string, unknown>) =>
   runtime.dispatchFetch("https://test.local" + path, {
     method: body ? "POST" : "GET",
@@ -79,13 +83,17 @@ const getProfile = async (token: string) =>
 const pending = async (token: string) =>
   Schema.decodeUnknownSync(Schema.Array(Tab))(await (await call("/v1/pending", token)).json());
 
-beforeAll(async () => {
-  const db = await runtime.getD1Database("DB");
+async function migrate(instance: Miniflare) {
+  const db = await instance.getD1Database("DB");
   const migration = readFileSync(
     new URL("../../../packages/db/migrations/0000_opentab.sql", import.meta.url),
     "utf8",
   );
   for (const sql of migration.split("--> statement-breakpoint")) await db.prepare(sql.trim()).run();
+  return db;
+}
+beforeAll(async () => {
+  const db = await migrate(runtime);
   for (const id of ["alice", "bob", "push", "routing", "neighbor", "offline"]) {
     await db
       .prepare("INSERT INTO user(id,name,email) VALUES (?,?,?)")
@@ -108,9 +116,11 @@ async function register(user: string, platform: string) {
   expect((await exchange(hash("wrong"))).status).toBe(400);
   const response = await exchange(verifier);
   expect(response.status).toBe(200);
+  const token = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }))(
+    await response.json(),
+  ).token;
   expect((await exchange(verifier)).status).toBe(400);
-  return Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }))(await response.json())
-    .token;
+  return token;
 }
 
 it("requires a device credential and prevents sign-in without a browser session", async () => {
@@ -150,9 +160,11 @@ it("scopes reusable review codes to isolated accounts and one-use device grants"
       call("/api/exchange", "", { verifier, code, name: platform });
     expect((await exchange("invalid")).status).toBe(400);
     const session = await exchange(proof);
+    const token = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }))(
+      await session.json(),
+    ).token;
     expect((await exchange(proof)).status).toBe(400);
-    return Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }))(await session.json())
-      .token;
+    return token;
   };
   const phone = await signIn(appleReview, "ios");
   const browser = await signIn(appleReview, "browser");
@@ -371,10 +383,14 @@ it("exchanges Apple's form post with a short-lived client secret for the web Ser
   expect(payload.exp).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 86400);
 });
 
-it("connects a browser through Better Auth with a simulated GitHub provider", async () => {
-  const origin = "https://test.local";
+async function githubGrant(
+  instance: Miniflare,
+  origin: string,
+  platform: string,
+  verifier: string,
+) {
   const headers = { origin, "content-type": "application/json" };
-  const start = await runtime.dispatchFetch(origin + "/api/auth/sign-in/social", {
+  const start = await instance.dispatchFetch(origin + "/api/auth/sign-in/social", {
     method: "POST",
     headers,
     body: JSON.stringify({ provider: "github", callbackURL: "/login/?confirm=1" }),
@@ -382,9 +398,12 @@ it("connects a browser through Better Auth with a simulated GitHub provider", as
   const redirect = Schema.decodeUnknownSync(Schema.Struct({ url: Schema.String }))(
     await start.json(),
   );
+  expect(new URL(redirect.url).searchParams.get("redirect_uri")).toBe(
+    origin + "/api/auth/callback/github",
+  );
   const state = new URL(redirect.url).searchParams.get("state");
   const cookies = (values: string[]) => values.map((value) => value.split(";")[0]).join("; ");
-  const callback = await runtime.dispatchFetch(
+  const callback = await instance.dispatchFetch(
     origin + "/api/auth/callback/github?code=sample&state=" + state,
     {
       redirect: "manual",
@@ -392,12 +411,17 @@ it("connects a browser through Better Auth with a simulated GitHub provider", as
     },
   );
   expect(callback.headers.get("location")).toContain("/login/?confirm=1");
-  const verifier = hash(randomUUID());
-  const grant = await runtime.dispatchFetch(origin + "/api/grant", {
+  return instance.dispatchFetch(origin + "/api/grant", {
     method: "POST",
     headers: { ...headers, cookie: cookies(callback.headers.getSetCookie()) },
-    body: JSON.stringify({ platform: "browser", challenge: hash(verifier) }),
+    body: JSON.stringify({ platform, challenge: hash(verifier) }),
   });
+}
+
+it("connects a browser through Better Auth with a simulated GitHub provider", async () => {
+  const origin = "https://test.local";
+  const verifier = hash(randomUUID());
+  const grant = await githubGrant(runtime, origin, "browser", verifier);
   expect(grant.status).toBe(200);
   const result = Schema.decodeUnknownSync(Schema.Struct({ redirect: Schema.String }))(
     await grant.json(),
@@ -438,4 +462,57 @@ it("submits mobile notifications to FCM and APNs and keeps push tokens private",
   expect((await getProfile(browser)).devices.find((d) => d.platform === "ios")?.available).toBe(
     false,
   );
+});
+
+it("limits private grants to the verified owner and queues mobile tabs without push", async () => {
+  const origin = "https://private.example.org";
+  const instance = createRuntime("Sample@example.org");
+  const other = createRuntime("someone-else@example.org");
+  const call = (path: string, token: string, body?: Record<string, unknown>) =>
+    instance.dispatchFetch(origin + path, {
+      method: body ? "POST" : "GET",
+      headers: { Authorization: "Bearer " + token, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  const connect = async (platform: string) => {
+    const verifier = hash(randomUUID());
+    const grant = await githubGrant(instance, origin, platform, verifier);
+    expect(grant.status).toBe(200);
+    const { redirect } = Schema.decodeUnknownSync(Schema.Struct({ redirect: Schema.String }))(
+      await grant.json(),
+    );
+    const url = new URL(redirect);
+    if (platform === "browser") expect(url.origin).toBe(origin);
+    const code = url.hash.slice(1) || url.searchParams.get("code");
+    const session = await call("/api/exchange", "", { code, verifier, name: platform });
+    return Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }))(await session.json())
+      .token;
+  };
+  try {
+    await Promise.all([migrate(instance), migrate(other)]);
+    expect((await githubGrant(other, origin, "browser", hash(randomUUID()))).status).toBe(403);
+    const browser = await connect("browser");
+    const phone = await connect("ios");
+    const android = await connect("android");
+    expect((await call("/v1/push", phone, { token: "abc123" })).status).toBe(400);
+    const profile = Schema.decodeUnknownSync(Profile)(
+      await (await call("/v1/profile", browser)).json(),
+    );
+    expect(profile.devices.filter((d) => d.available)).toHaveLength(3);
+    const url = "https://example.org/private";
+    expect(await (await call("/v1/send", browser, { url })).json()).toEqual({
+      accepted: 2,
+      failed: 0,
+    });
+    const pending = async (token: string) =>
+      Schema.decodeUnknownSync(Schema.Array(Tab))(await (await call("/v1/pending", token)).json());
+    const [tab] = await pending(phone);
+    expect(tab?.url).toBe(url);
+    await call("/v1/ack", phone, { id: tab?.id });
+    expect(await pending(phone)).toEqual([]);
+    expect(await pending(android)).toMatchObject([{ url }]);
+    expect(await pending(browser)).toEqual([]);
+  } finally {
+    await Promise.all([instance.dispose(), other.dispose()]);
+  }
 });

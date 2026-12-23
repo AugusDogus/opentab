@@ -61,6 +61,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (model.custom && model.profile != null) model.reload()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -72,7 +77,7 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_SEND -> model.share(intent.getStringExtra(Intent.EXTRA_TEXT), intent.getStringExtra(Intent.EXTRA_SUBJECT))
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return
-                if (uri.toString() == "opentab://review") model.reviewRequested = true
+                if (!model.custom && uri.toString() == "opentab://review") model.reviewRequested = true
                 else if (uri.scheme == "opentab" && uri.host == "login") {
                     uri.getQueryParameter("code")?.let(model::exchange)
                 }
@@ -83,6 +88,11 @@ class MainActivity : ComponentActivity() {
 
 class Home(private val app: Application) : AndroidViewModel(app) {
     private val api = Api(app)
+    var server by mutableStateOf(api.server)
+        private set
+    val custom get() = server != BuildConfig.SERVER
+    var pending by mutableStateOf<List<PendingTab>>(emptyList())
+        private set
     var requestedPermission = false
     var reviewRequested by mutableStateOf(false)
     var profile by mutableStateOf<Profile?>(null)
@@ -115,27 +125,41 @@ class Home(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun selectServer(origin: String) {
+        if (busy || signedIn) return
+        api.selectServer(origin)
+        server = api.server
+        message = null
+    }
+
     fun login(provider: String): Uri {
         val proof = ByteArray(32).also { SecureRandom().nextBytes(it) }.hex()
         api.verifier = proof
         val path = if (provider == "review") "/review/" else "/login/"
-        return (BuildConfig.SERVER + path).toUri().buildUpon()
+        return (server + path).toUri().buildUpon()
             .appendQueryParameter("platform", "android").appendQueryParameter("provider", provider)
             .appendQueryParameter("challenge", challenge(proof)).build()
     }
 
     fun exchange(code: String) = perform {
         api.exchange(code)
-        profile = api.profile()
-        syncPush()
+        load(sync = true)
     }
 
-    fun reload(sync: Boolean = false) = perform {
+    fun reload(sync: Boolean = false) = perform { load(sync) }
+
+    private suspend fun load(sync: Boolean) {
         profile = api.profile()
-        if (sync) syncPush()
+        if (custom) pending = api.pending() else if (sync) syncPush()
+    }
+
+    fun acknowledge(tab: PendingTab) = perform {
+        api.request("/v1/ack", JSONObject().put("id", tab.id))
+        pending = pending.filterNot { it.id == tab.id }
     }
 
     private suspend fun syncPush() {
+        if (custom) return
         if (FirebaseApp.getApps(app).isEmpty()) {
             message = "This build can send tabs. Receiving requires Firebase configuration."
             return
@@ -188,7 +212,8 @@ class Home(private val app: Application) : AndroidViewModel(app) {
         clear()
     }
 
-    private fun clear() {
+    fun clear() {
+        pending = emptyList()
         api.clear()
         app.getSystemService(NotificationManager::class.java).cancelAll()
         dismissDraft()

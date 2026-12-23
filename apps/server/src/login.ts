@@ -49,6 +49,12 @@ async function login() {
       body: JSON.stringify({ challenge, platform }),
     })
       .then(async (response) => {
+        if (response.status === 403) {
+          status.textContent =
+            "Only the server owner can connect devices. Check the verified email on your GitHub account.";
+          button.hidden = true;
+          return;
+        }
         const result: unknown = await response.json();
         if (!response.ok || !Schema.is(Schema.Struct({ redirect: Schema.String }))(result))
           return fail();

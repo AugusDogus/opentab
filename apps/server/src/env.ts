@@ -4,6 +4,8 @@ import { drizzle } from "drizzle-orm/d1";
 export interface Env {
   DB: D1Database;
   INBOX: DurableObjectNamespace<Inbox>;
+  SELF_HOSTED?: string;
+  OWNER_EMAIL?: string;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
   REVIEW_CODE_HASHES?: string;

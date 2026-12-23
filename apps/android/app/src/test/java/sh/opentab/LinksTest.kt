@@ -18,6 +18,15 @@ class LinksTest {
         assertNull(notificationLink(null))
     }
 
+    @Test fun onlyHttpsOriginsCanReceiveCredentials() {
+        assertEquals("https://mine.workers.dev", serverOrigin(" HTTPS://MINE.workers.dev:443/ "))
+        assertEquals("https://example.org:9443", serverOrigin("https://example.org:9443"))
+        for (bad in listOf("http://example.org", "https://user@example.org", "https://example.org/login",
+            "https://example.org?next=1", "https://example.org/#", "https://example.org:65536", "file:///tmp")) {
+            assertNull(bad, serverOrigin(bad))
+        }
+    }
+
     @Test fun hashesUtf8Verifier() {
         assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", challenge("abc"))
     }

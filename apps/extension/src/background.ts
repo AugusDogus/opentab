@@ -1,17 +1,8 @@
+import { apiOrigin } from "./server";
 import { Effect, Schema } from "effect";
 import { createEffectLogic, createEffectActor, setupEffect, join, send } from "@xstate/effect";
 import { WebUrl, type Profile } from "@opentab/core/api";
-import {
-  apiOrigin,
-  browser,
-  finishLogin,
-  openTab,
-  read,
-  server,
-  session,
-  store,
-  tabPayload,
-} from "./client";
+import { browser, finishLogin, openTab, read, session, store, tabPayload } from "./client";
 
 const badge = (text: string) => chrome.action.setBadgeText({ text });
 const report = () => badge("!");
@@ -76,7 +67,7 @@ async function connect(signal: AbortSignal) {
     await chrome.alarms.clear(alarm);
     return;
   }
-  const url = new URL("/v1/live", apiOrigin);
+  const url = new URL("/v1/live", apiOrigin(active.server));
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   await new Promise<void>((resolve, reject) => {
     const socket = new WebSocket(url, ["opentab", active.token]);
@@ -138,9 +129,8 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     .catch(report);
 });
 chrome.tabs.onUpdated.addListener((id, change) => {
-  const prefix = server + "/auth/success/#";
-  if (change.url?.startsWith(prefix)) {
-    void finishLogin(change.url.slice(prefix.length))
+  if (change.url?.includes("/auth/success/#") && /^https?:\/\//.test(change.url)) {
+    void finishLogin(new URL(change.url))
       .then((connected) => {
         if (connected) chrome.tabs.remove(id);
       })
@@ -151,7 +141,7 @@ chrome.tabs.onUpdated.addListener((id, change) => {
 // Register event handlers synchronously so Chromium can dispatch the event that woke us.
 let refresh: (() => void) | undefined;
 chrome.storage.onChanged.addListener((changes) => {
-  if (changes.token) refresh?.();
+  if (changes.token || changes.server) refresh?.();
 });
 chrome.runtime.onMessage.addListener((message: unknown) => {
   if (message === "refresh")

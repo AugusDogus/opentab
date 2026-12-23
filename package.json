@@ -6,7 +6,24 @@
   "engines": {
     "node": ">=24.18"
   },
+  "cloudflare": {
+    "bindings": {
+      "BETTER_AUTH_SECRET": {
+        "description": "Generate a new random secret with `openssl rand -hex 32`."
+      },
+      "GITHUB_CLIENT_ID": {
+        "description": "Client ID of your [GitHub OAuth app](https://github.com/settings/applications/new). Use https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/api/auth/callback/github as its callback."
+      },
+      "GITHUB_CLIENT_SECRET": {
+        "description": "Generate a client secret in that GitHub OAuth app."
+      },
+      "OWNER_EMAIL": {
+        "description": "Your verified primary GitHub email. Only this address may connect devices."
+      }
+    }
+  },
   "scripts": {
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
     "dev": "turbo dev",
     "build": "turbo build --summarize",
     "typecheck": "tsc --noEmit",
@@ -28,6 +45,7 @@
     "oxlint": "1.96.0",
     "turbo": "2.11.13",
     "typescript": "7.0.2",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "wrangler": "4.173.1"
   }
 }

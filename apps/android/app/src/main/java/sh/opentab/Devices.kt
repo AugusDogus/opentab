@@ -2,6 +2,7 @@ package sh.opentab
 
 enum class Platform { IOS, ANDROID, BROWSER }
 
+data class PendingTab(val id: String, val url: String, val title: String?)
 data class Device(val id: String, val name: String, val available: Boolean, val platform: Platform)
 data class Profile(val name: String, val current: String, val devices: List<Device>) {
     val destinations get() = devices.filter { it.id != current && it.available }

@@ -24,7 +24,7 @@ export default defineConfig(({ mode }) => {
     build: {
       outDir: dev ? "build/chrome-mv3-dev" : "build/chrome-mv3-prod",
       rolldownOptions: {
-        input: { popup: "popup.html", background: "src/background.ts" },
+        input: { popup: "popup.html", settings: "settings.html", background: "src/background.ts" },
         output: { entryFileNames: "[name].js" },
       },
     },
@@ -45,6 +45,8 @@ export default defineConfig(({ mode }) => {
                 icons: { 128: "icon.png" },
                 action: { default_popup: "popup.html", default_icon: "icon.png" },
                 background: { service_worker: "background.js", type: "module" },
+                options_page: "settings.html",
+                optional_host_permissions: ["https://*/*"],
                 permissions: ["tabs", "contextMenus", "storage", "alarms"],
                 host_permissions: Array.from(
                   new Set([server, api].map((url) => url.protocol + "//" + url.hostname + "/*")),

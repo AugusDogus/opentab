@@ -1,4 +1,4 @@
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 import { HttpRouter, HttpServer } from "effect/http";
@@ -26,7 +26,18 @@ async function authenticated(request: Request, env: Env) {
         .select({ id: device.id, owner: device.userId, name: user.name, platform: device.platform })
         .from(device)
         .innerJoin(user, eq(user.id, device.userId))
-        .where(and(eq(device.tokenHash, await digest(token)), gt(device.expiresAt, Date.now())))
+        .where(
+          and(
+            eq(device.tokenHash, await digest(token)),
+            gt(device.expiresAt, Date.now()),
+            env.SELF_HOSTED === "true"
+              ? and(
+                  eq(user.emailVerified, true),
+                  sql`lower(${user.email}) = ${env.OWNER_EMAIL?.trim().toLowerCase() ?? ""}`,
+                )
+              : undefined,
+          ),
+        )
     : [];
   if (!current || (isReviewAccount(current.owner) && !reviewEnabled(env, current.owner)))
     return Response.json(new SignedOut({ message: "Sign in to OpenTab again." }), { status: 401 });
@@ -48,6 +59,7 @@ async function authenticated(request: Request, env: Env) {
   );
   const service = Layer.succeed(DeliveryService, {
     destinations: devices,
+    queueMobile: env.SELF_HOSTED === "true",
     notify: notify(env),
     enqueue: (targets, tab) => query(() => inbox().enqueue(current.owner, targets, tab)),
   });
@@ -61,6 +73,7 @@ async function authenticated(request: Request, env: Env) {
           devices: rows.map(({ pushToken, ...d }) => ({
             ...d,
             available:
+              env.SELF_HOSTED === "true" ||
               d.platform === "browser" ||
               (!!pushToken && (d.platform !== "ios" || appleConfigured(env))),
           })),
@@ -68,6 +81,7 @@ async function authenticated(request: Request, env: Env) {
       )
       .handle("push", ({ payload }) => {
         if (
+          env.SELF_HOSTED === "true" ||
           current.platform === "browser" ||
           (current.platform === "ios" && payload.token && !/^[a-f0-9]+$/.test(payload.token))
         )
@@ -128,8 +142,33 @@ export default {
   async fetch(request: Request, env: Env) {
     const path = new URL(request.url).pathname;
     try {
+      if (env.SELF_HOSTED === "true" && path === "/") {
+        return new Response(
+          "Private OpenTab server\n\nOn each device, choose Use your own server on the sign-in screen and enter " +
+            new URL(request.url).origin +
+            ". Then continue with GitHub.",
+          {
+            headers: { "Content-Type": "text/plain; charset=utf-8", "X-Robots-Tag": "noindex" },
+          },
+        );
+      }
       if (path === "/health") return Response.json({ ok: true });
-      if (path.startsWith("/api/")) return await authorize(request, env);
+      if (path.startsWith("/api/")) {
+        if (env.SELF_HOSTED !== "true") return await authorize(request, env);
+        if (
+          !env.OWNER_EMAIL?.trim() ||
+          !env.GITHUB_CLIENT_ID ||
+          !env.GITHUB_CLIENT_SECRET ||
+          !env.BETTER_AUTH_SECRET ||
+          env.BETTER_AUTH_SECRET.length < 32
+        ) {
+          return Response.json(
+            { message: "Finish configuring the OpenTab Worker secrets." },
+            { status: 503 },
+          );
+        }
+        return await authorize(request, { ...env, BETTER_AUTH_URL: new URL(request.url).origin });
+      }
       if (path.startsWith("/v1/")) return await authenticated(request, env);
       return new Response("Page not found", { status: 404 });
     } catch {

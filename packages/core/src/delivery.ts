@@ -9,6 +9,7 @@ export type Destination = {
 export class DeliveryService extends Context.Service<
   DeliveryService,
   {
+    readonly queueMobile?: boolean;
     readonly destinations: Effect.Effect<readonly Destination[], Unavailable>;
     readonly enqueue: (ids: readonly string[], tab: Send) => Effect.Effect<number, Unavailable>;
     readonly notify: (
@@ -29,14 +30,16 @@ export const send = Effect.fn("send")(function* (source: string, tab: Send) {
     return yield* new Problem({ message: "Choose another device signed in to your account." });
   let accepted = 0;
   let failure: Unavailable | undefined;
-  const browsers = targets.filter((d) => d.platform === "browser").map((d) => d.id);
-  if (browsers.length) {
-    const result = yield* Effect.result(service.enqueue(browsers, tab));
+  const queued = targets
+    .filter((d) => service.queueMobile || d.platform === "browser")
+    .map((d) => d.id);
+  if (queued.length) {
+    const result = yield* Effect.result(service.enqueue(queued, tab));
     if (result._tag === "Success") accepted = result.success;
     else failure = result.failure;
   }
   for (const target of targets) {
-    if (target.platform === "browser" || !target.pushToken) continue;
+    if (service.queueMobile || target.platform === "browser" || !target.pushToken) continue;
     const result = yield* Effect.result(service.notify(target.platform, target.pushToken, tab));
     if (result._tag === "Success") accepted++;
     else failure = result.failure;

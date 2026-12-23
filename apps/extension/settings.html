@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>OpenTab server</title>
+    <script type="module" src="/src/settings.ts"></script>
+  </head>
+  <body class="settings">
+    <main>
+      <header><img src="icon.png" alt="" />OpenTab</header>
+      <section>
+        <h1>Server</h1>
+        <p>
+          Use the same server on every device. Only connect to a server you trust. It can see the
+          tabs you send and open links in this browser.
+        </p>
+        <form>
+          <label for="server">HTTPS address</label>
+          <input
+            id="server"
+            type="url"
+            required
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://opentab.example.com"
+          />
+          <button class="primary" disabled>Save server</button>
+          <button class="provider" type="button">Use default server</button>
+        </form>
+        <div role="status"></div>
+      </section>
+    </main>
+  </body>
+</html>

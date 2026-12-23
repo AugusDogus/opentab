@@ -117,10 +117,19 @@ export async function authorize(request: Request, env: Env) {
     request.headers.get("origin") === env.BETTER_AUTH_URL &&
     Schema.is(Challenge)(input)
   ) {
-    const userId =
-      path === "/api/review"
-        ? await reviewAccount(env, input)
-        : (await auth(env).api.getSession({ headers: request.headers }))?.user.id;
+    const session =
+      path === "/api/grant" ? await auth(env).api.getSession({ headers: request.headers }) : null;
+    if (
+      env.SELF_HOSTED === "true" &&
+      (!session?.user.emailVerified ||
+        session.user.email.toLowerCase() !== env.OWNER_EMAIL?.trim().toLowerCase())
+    ) {
+      return Response.json(
+        { message: "Only the server owner can connect devices." },
+        { status: 403 },
+      );
+    }
+    const userId = path === "/api/review" ? await reviewAccount(env, input) : session?.user.id;
     if (!userId) return invalid();
     const code = crypto.randomUUID();
     const redirect =

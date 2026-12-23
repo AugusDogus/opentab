@@ -340,3 +340,48 @@ footer button,
     transform: none;
   }
 }
+.server {
+  display: block;
+  text-align: center;
+  color: var(--blue);
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+.server:hover {
+  text-decoration: underline;
+}
+.settings {
+  width: min(100%, 420px);
+  margin: 8vh auto;
+  background: var(--hover);
+}
+.settings main {
+  max-height: none;
+  border-radius: 24px;
+  box-shadow: 0 8px 40px #0001;
+}
+.settings header {
+  height: 140px;
+}
+.settings section {
+  padding: 24px;
+}
+.settings h1 {
+  font-size: 22px;
+}
+.settings form {
+  margin-top: 24px;
+  font-weight: 600;
+}
+.settings input {
+  width: 100%;
+  font: inherit;
+  font-weight: 400;
+  color: inherit;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  margin: 8px 0 18px;
+}

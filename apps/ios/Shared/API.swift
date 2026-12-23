@@ -36,6 +36,37 @@ enum OpenTabError: LocalizedError {
     }
 }
 
+struct PendingTab: Decodable, Identifiable {
+    let id: String
+    let title: String?
+    let url: URL
+}
+
+struct Connection: Codable {
+    static var defaultServer: String {
+        Bundle.main.object(forInfoDictionaryKey: "OpenTabServer") as? String ?? "https://opentab.sh"
+    }
+
+    let server: String
+    let token: String?
+    var custom: Bool { server != Self.defaultServer }
+
+    static func origin(_ input: String) -> String? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var parts = URLComponents(string: value, encodingInvalidCharacters: false),
+              parts.scheme?.lowercased() == "https", let host = parts.host, !host.isEmpty,
+              !host.contains("*"), parts.user == nil, parts.password == nil,
+              parts.percentEncodedPath.isEmpty || parts.percentEncodedPath == "/",
+              parts.query == nil, parts.fragment == nil, (1...65535).contains(parts.port ?? 443)
+        else { return nil }
+        parts.scheme = "https"
+        parts.host = host.lowercased()
+        if parts.port == 443 { parts.port = nil }
+        parts.path = ""
+        return parts.url?.absoluteString
+    }
+}
+
 enum Credential {
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
@@ -44,30 +75,43 @@ enum Credential {
          kSecAttrAccessGroup as String: Bundle.main.object(forInfoDictionaryKey: "AccessGroup") ?? ""]
     }
 
-    static func read() throws -> String? {
+    static func connection() throws -> Connection {
         var lookup = query
         lookup[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(lookup as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
+        if status == errSecItemNotFound { return Connection(server: Connection.defaultServer, token: nil) }
         guard status == errSecSuccess, let data = result as? Data else {
             throw OpenTabError.failed("Unlock your device and try again.")
         }
-        return String(decoding: data, as: UTF8.self)
+        // Earlier releases stored only the hosted device token.
+        if data.first != 0x7B {
+            return Connection(server: Connection.defaultServer, token: String(decoding: data, as: UTF8.self))
+        }
+        return try JSONDecoder().decode(Connection.self, from: data)
     }
 
-    static func save(_ token: String?) throws {
-        let removed = SecItemDelete(query as CFDictionary)
-        guard removed == errSecSuccess || removed == errSecItemNotFound else {
-            throw OpenTabError.failed("Could not clear the previous session. Unlock your device and retry.")
+    static func save(_ connection: Connection) throws {
+        let data = try JSONEncoder().encode(connection)
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecSuccess { return }
+        guard status == errSecItemNotFound else {
+            throw OpenTabError.failed("Could not update your server and session. Unlock your device and retry.")
         }
-        guard let token else { return }
         var record = query
-        record[kSecValueData as String] = Data(token.utf8)
+        record[kSecValueData as String] = data
         record[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         guard SecItemAdd(record as CFDictionary, nil) == errSecSuccess else {
             throw OpenTabError.failed("Could not save your session in Keychain. Try signing in again.")
         }
+    }
+}
+
+private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 
@@ -76,8 +120,8 @@ enum API {
     struct Session: Decodable { let token: String }
     private struct Failure: Decodable { let message: String }
 
-    static func endpoint(_ path: String) throws -> URL {
-        guard let host = Bundle.main.object(forInfoDictionaryKey: "OpenTabServer") as? String,
+    static func endpoint(_ path: String, server: String) throws -> URL {
+        guard let host = Connection.origin(server),
               let url = URL(string: host + path), url.scheme == "https", url.host != nil else {
             throw OpenTabError.failed("OpenTab needs a valid HTTPS server address.")
         }
@@ -85,9 +129,11 @@ enum API {
     }
 
     static func request<T: Decodable>(_ path: String, body: [String: String?]? = nil) async throws -> T {
-        var request = URLRequest(url: try endpoint(path))
+        let connection = try Credential.connection()
+        var request = URLRequest(url: try endpoint(path, server: connection.server))
+        request.httpShouldHandleCookies = false
         if path.hasPrefix("/v1/") {
-            guard let token = try Credential.read() else { throw OpenTabError.signedOut }
+            guard let token = connection.token else { throw OpenTabError.signedOut }
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         }
         if let body {
@@ -95,7 +141,7 @@ enum API {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(body)
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.shared.data(for: request, delegate: NoRedirects())
         let code = (response as? HTTPURLResponse)?.statusCode
         if code == 401 { throw OpenTabError.signedOut }
         guard code == 200 else {

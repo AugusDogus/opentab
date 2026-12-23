@@ -16,14 +16,15 @@ fun NotificationManager.tabsEnabled() = areNotificationsEnabled() &&
 class Messages : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         val api = Api(this)
-        if (api.signedIn() && getSystemService(NotificationManager::class.java).tabsEnabled()) {
+        if (!api.custom && api.signedIn() && getSystemService(NotificationManager::class.java).tabsEnabled()) {
             runCatching { runBlocking { api.push(token) } }
                 .onFailure { android.util.Log.w("OpenTab", "Will retry push registration on next launch") }
         }
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        if (!Api(this).signedIn()) return
+        val api = Api(this)
+        if (api.custom || !api.signedIn()) return
         val link = notificationLink(message.data["url"]) ?: return
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("tabs", "Tabs", NotificationManager.IMPORTANCE_HIGH))

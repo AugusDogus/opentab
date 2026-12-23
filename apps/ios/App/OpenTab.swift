@@ -3,6 +3,10 @@ import UserNotifications
 import AuthenticationServices
 import CryptoKit
 
+private extension Connection {
+    var receivesPush: Bool { !custom && token != nil }
+}
+
 @MainActor
 final class Notifications: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
     @Published var token: String?
@@ -23,7 +27,7 @@ final class Notifications: NSObject, UIApplicationDelegate, UNUserNotificationCe
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        guard (try? Credential.read()) != nil,
+        guard (try? Credential.connection())?.receivesPush == true,
               let value = notification.request.content.userInfo["url"] as? String,
               URL(string: value)?.isWebLink == true else { return [] }
         return [.banner, .list, .sound]
@@ -32,7 +36,7 @@ final class Notifications: NSObject, UIApplicationDelegate, UNUserNotificationCe
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
               let value = response.notification.request.content.userInfo["url"] as? String,
-              let url = URL(string: value), url.isWebLink, (try? Credential.read()) != nil else { return }
+              let url = URL(string: value), url.isWebLink, (try? Credential.connection())?.receivesPush == true else { return }
         await UIApplication.shared.open(url)
     }
 }
@@ -50,6 +54,10 @@ struct Home: View {
     @Environment(\.webAuthenticationSession) private var authentication
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
+    @State private var server = Connection.defaultServer
+    @State private var editingServer = false
+    @State private var pending: [PendingTab] = []
+    private var custom: Bool { server != Connection.defaultServer }
     @State private var returningFromSettings = false
     @State private var profile: Profile?
     @State private var message: String?
@@ -96,7 +104,10 @@ struct Home: View {
                         if let profile {
                             devices(profile)
                         } else if hasSession {
-                            if !busy { Button("Try again") { refresh() }.buttonStyle(.glass) }
+                            if !busy {
+                                Button("Try again") { refresh() }.buttonStyle(.glass)
+                                Button("Disconnect locally") { perform { try clear() } }
+                            }
                         } else if !busy {
                             login
                         }
@@ -116,7 +127,7 @@ struct Home: View {
         }
         .tint(.blue)
         .onOpenURL { url in
-            if url.absoluteString == "opentab://review" { review = true }
+            if !custom && url.absoluteString == "opentab://review" { review = true }
         }
         .alert("OpenTab store review", isPresented: $review) {
             if !hasSession {
@@ -125,6 +136,13 @@ struct Home: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(hasSession ? "Sign out before connecting a review account." : "Use the code in your review instructions to connect this device.")
+        }
+        .sheet(isPresented: $editingServer) {
+            ServerSettings(server: server) { origin in
+                try Credential.save(Connection(server: origin, token: nil))
+                server = origin
+                message = nil
+            }
         }
         .sheet(item: $draft) { item in
             if let profile {
@@ -142,13 +160,13 @@ struct Home: View {
         }
         .task { refresh() }
         .onChange(of: phase) { _, value in
-            if value == .active && returningFromSettings {
+            if value == .active && !busy && (returningFromSettings || (custom && hasSession)) {
                 returningFromSettings = false
                 refresh()
             }
         }
         .onChange(of: notifications.token) { _, token in
-            if let token, hasSession { perform { try await saveToken(token) } }
+            if let token, hasSession, !custom { perform { try await saveToken(token) } }
         }
         .confirmationDialog("Sign this device out?", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }), presenting: removal) { device in
             Button("Sign out " + device.name, role: .destructive) {
@@ -176,12 +194,14 @@ struct Home: View {
                 .font(.title3).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center).frame(maxWidth: 300)
                 .padding(.bottom, 18)
-            Button { signIn("apple") } label: {
-                Label("Continue with Apple", systemImage: "apple.logo")
-                    .frame(maxWidth: .infinity, minHeight: 32)
+            if !custom {
+                Button { signIn("apple") } label: {
+                    Label("Continue with Apple", systemImage: "apple.logo")
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                }
+                .buttonStyle(.glassProminent).tint(.primary).foregroundStyle(Color(.systemBackground))
             }
-            .buttonStyle(.glassProminent).tint(.primary).foregroundStyle(Color(.systemBackground))
-            ForEach(["Google", "GitHub"], id: \.self) { provider in
+            ForEach(custom ? ["GitHub"] : ["Google", "GitHub"], id: \.self) { provider in
                 Button { signIn(provider.lowercased()) } label: {
                     HStack(spacing: 12) {
                         Image(provider.lowercased()).renderingMode(.template).resizable()
@@ -190,12 +210,15 @@ struct Home: View {
                     }.frame(maxWidth: .infinity, minHeight: 32)
                 }.buttonStyle(.glass).tint(.primary)
             }
-            privacyLink.font(.footnote)
+            HStack(spacing: 18) {
+                if !custom { privacyLink }
+                Button(custom ? server : "Use your own server") { editingServer = true }
+            }.font(.footnote)
         }.controlSize(.large).font(.headline).padding(.top, 14)
     }
 
     @ViewBuilder private var privacyLink: some View {
-        if let url = try? API.endpoint("/privacy/") {
+        if let url = try? API.endpoint("/privacy/", server: server) {
             Link("Privacy policy", destination: url)
         }
     }
@@ -215,7 +238,7 @@ struct Home: View {
             Spacer()
             Menu {
                 Section(account.name) {
-                    privacyLink
+                    if custom { Text(server) } else { privacyLink }
                     Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right") {
                         removal = account.devices.first { $0.id == account.current }
                     }
@@ -232,6 +255,14 @@ struct Home: View {
 
     private func devices(_ account: Profile) -> some View {
         VStack(spacing: 0) {
+            if custom {
+                InboxView(tabs: pending) { tab in
+                    perform {
+                        try await API.update("/v1/ack", ["id": tab.id])
+                        pending.removeAll { $0.id == tab.id }
+                    }
+                }
+            }
             HStack {
                 Text("Your devices").font(.system(.title2, design: .rounded, weight: .bold))
                 Spacer()
@@ -264,7 +295,7 @@ struct Home: View {
                     }.accessibilityLabel("Options for " + device.name)
                 }.padding(.vertical, 8).frame(minHeight: 78)
             }
-            if !account.devices.contains(where: { $0.id == account.current && $0.available }) {
+            if !custom && !account.devices.contains(where: { $0.id == account.current && $0.available }) {
                 Button("Enable notifications") { perform { try await enablePush() } }.buttonStyle(.glass)
             }
             if account.destinations.isEmpty {
@@ -291,7 +322,7 @@ struct Home: View {
             let proof = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
             let challenge = SHA256.hash(data: Data(proof.utf8)).map { String(format: "%02x", $0) }.joined()
             let path = provider == "review" ? "review" : "login"
-            let start = try API.endpoint("/\(path)/?platform=ios&provider=\(provider)&challenge=\(challenge)")
+            let start = try API.endpoint("/\(path)/?platform=ios&provider=\(provider)&challenge=\(challenge)", server: server)
             let callback = try await authentication.authenticate(using: start, callbackURLScheme: "opentab")
             guard callback.host == "login",
                   let code = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "code" })?.value
@@ -299,23 +330,27 @@ struct Home: View {
             let session: API.Session = try await API.request("/api/exchange", body: [
                 "verifier": proof, "code": code, "name": UIDevice.current.name
             ])
-            try Credential.save(session.token)
+            try Credential.save(Connection(server: server, token: session.token))
             hasSession = true
             try await load()
-            try await enablePush()
+            if !custom { try await enablePush() }
         }
     }
 
     private func load() async throws {
         let result: Profile = try await API.request("/v1/profile")
         profile = result
+        if custom { pending = try await API.request("/v1/pending") }
     }
 
     private func refresh() {
         perform {
-            hasSession = try Credential.read() != nil
+            let connection = try Credential.connection()
+            server = connection.server
+            hasSession = connection.token != nil
             if hasSession {
                 try await load()
+                if custom { return }
                 let settings = await UNUserNotificationCenter.current().notificationSettings()
                 if settings.authorizationStatus == .authorized {
                     if let token = notifications.token { try await saveToken(token) }
@@ -348,7 +383,8 @@ struct Home: View {
     }
 
     private func clear() throws {
-        try Credential.save(nil)
+        try Credential.save(Connection(server: server, token: nil))
+        pending = []
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         notifications.failure = nil
         draft = nil
@@ -367,5 +403,69 @@ struct Home: View {
             }
             catch { message = error.localizedDescription }
         }
+    }
+}
+
+private struct ServerSettings: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var server: String
+    let save: (String) throws -> Void
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("https://opentab.example.com", text: $server)
+                        .keyboardType(.URL).textInputAutocapitalization(.never)
+                        .autocorrectionDisabled().accessibilityLabel("HTTPS address")
+                    Button("Use default server") { server = Connection.defaultServer }
+                } footer: {
+                    Text("Only use a server you trust. It can see your tabs. Use the same address on every device. On private servers, open OpenTab or refresh to receive tabs.")
+                }
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .navigationTitle("Server").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard let origin = Connection.origin(server) else {
+                            error = "Enter an HTTPS address without a path, credentials, query or fragment."
+                            return
+                        }
+                        do { try save(origin); dismiss() } catch { self.error = error.localizedDescription }
+                    }
+                }
+            }
+        }.presentationDetents([.medium, .large])
+    }
+}
+
+private struct InboxView: View {
+    let tabs: [PendingTab]
+    let acknowledge: (PendingTab) -> Void
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Received tabs").font(.title2.bold())
+            if tabs.isEmpty { Text("Open the app or refresh to check for tabs.").foregroundStyle(.secondary) }
+            ForEach(tabs) { tab in
+                HStack {
+                    Button {
+                        openURL(tab.url) { opened in if opened { acknowledge(tab) } }
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(tab.title ?? tab.url.absoluteString).lineLimit(1)
+                            Text(tab.url.host ?? "").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.disabled(!tab.url.isWebLink)
+                    Spacer()
+                    Button("Dismiss", systemImage: "xmark.circle") { acknowledge(tab) }
+                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 22)
     }
 }

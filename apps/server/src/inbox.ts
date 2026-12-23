@@ -42,7 +42,7 @@ export class Inbox extends DurableObject<Env> {
         .where(
           and(
             eq(device.userId, owner),
-            eq(device.platform, "browser"),
+            this.env.SELF_HOSTED === "true" ? undefined : eq(device.platform, "browser"),
             gt(device.expiresAt, Date.now()),
             sql`${device.id} IN (SELECT value FROM json_each(${JSON.stringify(targets)}))`,
           ),

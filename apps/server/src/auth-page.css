@@ -18,6 +18,21 @@ body {
 main {
   padding: 2rem;
 }
+.login .spinner {
+  display: block;
+  margin: 1rem auto;
+  width: 1.125rem;
+  height: 1.125rem;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
 .check {
   font-size: 2.25rem;
   line-height: 2.5rem;

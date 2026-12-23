@@ -2,7 +2,8 @@ import { Effect, Layer, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import { BrowserHost, Html } from "effect/ui/html";
 import { Problem, Profile, Unavailable, WebUrl } from "@opentab/core/api";
-import { browser, server, session, signIn, store, tabPayload } from "./client";
+import { browser, connection, session, signIn, store, tabPayload } from "./client";
+import { defaultServer } from "./server";
 import "./popup.css";
 
 const Action = UiSchema.TaggedEnum({
@@ -14,13 +15,14 @@ const Action = UiSchema.TaggedEnum({
 });
 const Page = UiSchema.TaggedEnum({
   Loading: {},
-  SignedOut: { review: Schema.Boolean },
+  SignedOut: { review: Schema.Boolean, server: Schema.String },
   Failed: {},
   Connected: {
     profile: Profile,
     title: Schema.String,
     host: Schema.String,
     managing: Schema.Boolean,
+    server: Schema.String,
   },
 });
 const Model = Schema.Struct({ page: Page, status: Schema.String });
@@ -38,14 +40,21 @@ async function execute(action: typeof Action.Type): Promise<typeof Message.Type>
     await signIn(action.provider);
     return Message.Status({ text: "Complete sign-in in your browser." });
   }
+  const saved = await connection();
+  const { server } = saved;
   const [active, [tab]] = await Promise.all([
-    session(),
+    session(saved),
     browser<chrome.tabs.Tab[]>((done) =>
       chrome.tabs.query({ active: true, currentWindow: true }, done),
     ),
   ]);
   if (!active) {
-    return result(Page.SignedOut({ review: tab?.url === server + "/review/" }));
+    return result(
+      Page.SignedOut({
+        server,
+        review: server === defaultServer && tab?.url === server + "/review/",
+      }),
+    );
   }
   const { api, profile } = active;
   if (action._tag === "Delete" || action._tag === "Remove") {
@@ -80,6 +89,7 @@ async function execute(action: typeof Action.Type): Promise<typeof Message.Type>
       title: tab?.title ?? "Current tab",
       host: Schema.is(WebUrl)(tab?.url) ? new URL(tab.url).host : "",
       managing: false,
+      server,
     }),
   );
 }
@@ -122,6 +132,8 @@ const Popup = Html.component({ name: "Popup", model: Model, message: Message }).
     const icon = (name: string) => h.span.class("icon " + name).attr("aria-hidden", "true");
     const button = (action: typeof Action.Type, disabled = false) =>
       h.button.disabled(busy || disabled).on("click", Message.Run({ action }));
+    const settings = (label: string) =>
+      h.a.class("server").attr("href", "settings.html").attr("target", "_blank").children(label);
     const account = page._tag === "Connected" ? page : null;
     return h.div.children(
       h.header.children(
@@ -151,8 +163,12 @@ const Popup = Html.component({ name: "Popup", model: Model, message: Message }).
         Page.match(page, {
           Loading: () =>
             h.div.class("spinner").attr("role", "status").attr("aria-label", "Checking devices"),
-          Failed: () => button(Action.Refresh()).class("primary").children("Try again"),
-          SignedOut: ({ review }) =>
+          Failed: () =>
+            h.div.children(
+              button(Action.Refresh()).class("primary").children("Try again"),
+              settings("Server settings"),
+            ),
+          SignedOut: ({ review, server }) =>
             h.div.class("login").children(
               h.h1.children("Share your tabs"),
               h.p.children("Use the same account on your phone and in this browser."),
@@ -161,13 +177,15 @@ const Popup = Html.component({ name: "Popup", model: Model, message: Message }).
                     .class("provider")
                     .children("Enter access code")
                 : null,
-              ...["Google", "Apple", "GitHub"].map((name) =>
-                button(Action.Login({ provider: name.toLowerCase() }))
-                  .class(name === "Google" ? "primary" : "provider")
-                  .children(icon(name.toLowerCase()), "Continue with " + name),
+              ...(server === defaultServer ? ["Google", "Apple", "GitHub"] : ["GitHub"]).map(
+                (name, i) =>
+                  button(Action.Login({ provider: name.toLowerCase() }))
+                    .class(i === 0 ? "primary" : "provider")
+                    .children(icon(name.toLowerCase()), "Continue with " + name),
               ),
+              settings(server === defaultServer ? "Use your own server" : new URL(server).host),
             ),
-          Connected: ({ profile, title, host, managing }) => {
+          Connected: ({ profile, title, host, managing, server }) => {
             const others = profile.devices.filter((device) => device.id !== profile.current);
             return h.div.children(
               managing
@@ -206,6 +224,7 @@ const Popup = Html.component({ name: "Popup", model: Model, message: Message }).
                     .attr("title", "Refresh devices")
                     .children(icon("refresh")),
                 ),
+              managing ? settings(new URL(server).host) : null,
               ...others.map((device) => {
                 const kind =
                   device.platform === "browser"
