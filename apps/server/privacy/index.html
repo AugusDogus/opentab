@@ -11,7 +11,7 @@
       <div>
         <h1>Privacy Policy</h1>
         <div>
-          <p>Last updated December 21, 2026</p>
+          <p>Last updated December 23, 2026</p>
 
           <section>
             <h2>1. Introduction</h2>
@@ -49,9 +49,25 @@
 
             <h3>2.3 Tab Data</h3>
             <p>
-              When you send a tab through OpenTab, we temporarily process the URL and page title to
+              When you send a tab through our hosted service, we temporarily process the URL and page title to
               deliver it to your selected devices. This data is not stored permanently on our
               servers and is only used for the purpose of delivering the tab to your device.
+            </p>
+            <h3>2.4 Self-hosted servers</h3>
+            <p>
+              When you use your own server, device pairing and tab storage take place on that
+              server. Its operator can read your tabs. Encrypted alerts are optional and off by
+              default. If you enable them, OpenTab’s relay processes your device push token,
+              platform, network information, delivery time and an encrypted notification.
+              Your server encrypts the title and tab identifier. The relay and push provider
+              do not receive the preview key or the readable title or URL. Your phone retrieves
+              the link directly from your server.
+            </p>
+            <p>
+              The relay returns an encrypted routing handle that expires after 30 days.
+              It does not maintain a registration database. Turning off encrypted alerts
+              removes the registration from your private server and the preview key from your phone.
+              A decrypted title may be visible on your lock screen.
             </p>
           </section>
 
@@ -73,7 +89,7 @@
 
             <h3>4.1 Tab Data</h3>
             <p>
-              Tab URLs and titles are processed in real-time and delivered to your devices via push
+              On the hosted service, tab URLs and titles are processed in real time and delivered to your devices via push
               notifications. Browser tabs are queued until opened or the receiving device is
               removed. We do not maintain a permanent history of shared tabs on our servers.
             </p>

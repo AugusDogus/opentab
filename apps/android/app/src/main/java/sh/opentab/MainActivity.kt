@@ -30,7 +30,7 @@ import java.security.SecureRandom
 class MainActivity : ComponentActivity() {
     private val model by viewModels<Home>()
     private val settings = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        model.reload(sync = true)
+        model.notifications(getSystemService(NotificationManager::class.java).tabsEnabled())
     }
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         model.notifications(it)
@@ -41,6 +41,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         if (savedInstanceState == null) accept(intent)
         setContent {
+            LaunchedEffect(model.busy, model.tappedPreview) {
+                if (!model.busy) model.openPreview { link ->
+                    startActivity(Intent(Intent.ACTION_VIEW, link.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
+                }
+            }
             OpenTabTheme {
                 Screen(model, signIn = { provider ->
                     CustomTabsIntent.Builder().build().launchUrl(this, model.login(provider))
@@ -74,6 +79,9 @@ class MainActivity : ComponentActivity() {
 
     private fun accept(intent: Intent) {
         when (intent.action) {
+            "sh.opentab.OPEN_PREVIEW" -> if (model.relayEnabled) {
+                model.tappedPreview = intent.getStringExtra("sealed")?.takeIf { it.length == 1404 }
+            }
             Intent.ACTION_SEND -> model.share(intent.getStringExtra(Intent.EXTRA_TEXT), intent.getStringExtra(Intent.EXTRA_SUBJECT))
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return
@@ -93,6 +101,9 @@ class Home(private val app: Application) : AndroidViewModel(app) {
     val custom get() = server != BuildConfig.SERVER
     var pending by mutableStateOf<List<PendingTab>>(emptyList())
         private set
+    var relayEnabled by mutableStateOf(api.relayEnabled)
+        private set
+    var tappedPreview by mutableStateOf<String?>(null)
     var requestedPermission = false
     var reviewRequested by mutableStateOf(false)
     var profile by mutableStateOf<Profile?>(null)
@@ -150,7 +161,11 @@ class Home(private val app: Application) : AndroidViewModel(app) {
 
     private suspend fun load(sync: Boolean) {
         profile = api.profile()
-        if (custom) pending = api.pending() else if (sync) syncPush()
+        if (custom) {
+            pending = api.pending()
+            if (relayEnabled && (api.needsRenewal ||
+                !app.getSystemService(NotificationManager::class.java).tabsEnabled())) syncPush()
+        } else if (sync) syncPush()
     }
 
     fun acknowledge(tab: PendingTab) = perform {
@@ -158,19 +173,45 @@ class Home(private val app: Application) : AndroidViewModel(app) {
         pending = pending.filterNot { it.id == tab.id }
     }
 
+    fun openPreview(open: (String) -> Unit) {
+        val sealed = tappedPreview ?: return
+        tappedPreview = null
+        perform {
+            val tab = api.received(sealed)
+            if (tab == null) {
+                message = "This tab is no longer available."
+                return@perform
+            }
+            open(tab.url)
+            api.request("/v1/ack", JSONObject().put("id", tab.id))
+            pending = pending.filterNot { it.id == tab.id }
+        }
+    }
+
+    fun disableRelay() = perform {
+        api.disableRelay()
+        relayEnabled = false
+        app.getSystemService(NotificationManager::class.java).cancelAll()
+    }
+
     private suspend fun syncPush() {
-        if (custom) return
         if (FirebaseApp.getApps(app).isEmpty()) {
-            message = "This build can send tabs. Receiving requires Firebase configuration."
+            message = "This build needs Firebase configuration for notifications."
             return
         }
         val enabled = app.getSystemService(NotificationManager::class.java).tabsEnabled()
+        if (custom) {
+            if (enabled) api.registerRelay(FirebaseMessaging.getInstance().token.await(), enable = true)
+            else api.disableRelay()
+            relayEnabled = api.relayEnabled
+            return
+        }
         api.push(if (enabled) FirebaseMessaging.getInstance().token.await() else null)
         profile = api.profile()
     }
 
     fun notifications(granted: Boolean) = perform {
-        syncPush()
+        if (custom && !granted) { api.disableRelay(); relayEnabled = false } else syncPush()
         if (!granted) message = "Allow notifications in Android settings to receive tabs."
     }
 
@@ -215,6 +256,8 @@ class Home(private val app: Application) : AndroidViewModel(app) {
     fun clear() {
         pending = emptyList()
         api.clear()
+        relayEnabled = false
+        tappedPreview = null
         app.getSystemService(NotificationManager::class.java).cancelAll()
         dismissDraft()
         profile = null

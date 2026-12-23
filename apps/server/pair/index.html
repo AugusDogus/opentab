@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Connect device | OpenTab</title>
+    <link rel="icon" href="/icon.png" />
+    <script type="module" src="/src/review.ts"></script>
+  </head>
+  <body>
+    <main class="review">
+      <img src="/icon.png" width="56" height="56" alt="" />
+      <h1>Connect this device</h1>
+      <section><p>Start pairing from the OpenTab app or extension.</p></section>
+      <form hidden autocomplete="off" method="post">
+        <label for="access">Private setup code</label>
+        <input
+          id="access"
+          type="password"
+          maxlength="32"
+          required
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          aria-describedby="hint"
+        />
+        <p id="hint">
+          Check the server address. Only enter your code if you started pairing on this device.
+        </p>
+        <p role="alert"></p>
+        <button type="submit">Connect device</button>
+      </form>
+    </main>
+  </body>
+</html>

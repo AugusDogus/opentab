@@ -10,8 +10,9 @@
   "vars": { "SELF_HOSTED": "true" },
   "assets": {
     "directory": "apps/server/dist",
+    "binding": "ASSETS",
     "html_handling": "force-trailing-slash",
-    "run_worker_first": ["/", "/api/*", "/v1/*", "/health", "/review/*", "/privacy/*", "/terms/*", "/support/*"]
+    "run_worker_first": ["/", "/login/*", "/api/*", "/v1/*", "/health", "/review/*", "/privacy/*", "/terms/*", "/support/*"]
   },
   "d1_databases": [
     {

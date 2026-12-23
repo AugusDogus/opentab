@@ -11,6 +11,7 @@ private extension Connection {
 final class Notifications: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
     @Published var token: String?
     @Published var failure: String?
+    @Published var tapped: String?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
@@ -27,6 +28,9 @@ final class Notifications: NSObject, UIApplicationDelegate, UNUserNotificationCe
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        if (try? Credential.connection().preview(notification.request.content.userInfo)) != nil {
+            return [.banner, .list, .sound]
+        }
         guard (try? Credential.connection())?.receivesPush == true,
               let value = notification.request.content.userInfo["url"] as? String,
               URL(string: value)?.isWebLink == true else { return [] }
@@ -34,8 +38,12 @@ final class Notifications: NSObject, UIApplicationDelegate, UNUserNotificationCe
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              let value = response.notification.request.content.userInfo["url"] as? String,
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        if let sealed = response.notification.request.content.userInfo["sealed"] as? String {
+            await MainActor.run { self.tapped = sealed }
+            return
+        }
+        guard let value = response.notification.request.content.userInfo["url"] as? String,
               let url = URL(string: value), url.isWebLink, (try? Credential.connection())?.receivesPush == true else { return }
         await UIApplication.shared.open(url)
     }
@@ -56,6 +64,9 @@ struct Home: View {
     @Environment(\.scenePhase) private var phase
     @State private var server = Connection.defaultServer
     @State private var editingServer = false
+    @State private var relayEnabled = false
+    @State private var requestingRelay = false
+    @State private var deferredToken: String?
     @State private var pending: [PendingTab] = []
     private var custom: Bool { server != Connection.defaultServer }
     @State private var returningFromSettings = false
@@ -166,7 +177,24 @@ struct Home: View {
             }
         }
         .onChange(of: notifications.token) { _, token in
-            if let token, hasSession, !custom { perform { try await saveToken(token) } }
+            guard let token, hasSession, !custom || relayEnabled || requestingRelay else { return }
+            if busy { deferredToken = token }
+            else { perform { try await saveToken(token) } }
+        }
+        .onChange(of: notifications.tapped, initial: true) { _, _ in
+            openNotification()
+        }
+        .onChange(of: busy) { _, active in
+            if !active {
+                openNotification()
+                if let token = deferredToken, !busy {
+                    deferredToken = nil
+                    if hasSession { perform { try await saveToken(token) } }
+                }
+            }
+        }
+        .onChange(of: notifications.failure) { _, error in
+            if error != nil { requestingRelay = false }
         }
         .confirmationDialog("Sign this device out?", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }), presenting: removal) { device in
             Button("Sign out " + device.name, role: .destructive) {
@@ -204,9 +232,12 @@ struct Home: View {
             ForEach(custom ? ["GitHub"] : ["Google", "GitHub"], id: \.self) { provider in
                 Button { signIn(provider.lowercased()) } label: {
                     HStack(spacing: 12) {
-                        Image(provider.lowercased()).renderingMode(.template).resizable()
-                            .frame(width: 20, height: 20).accessibilityHidden(true)
-                        Text("Continue with " + provider)
+                        if custom { Image(systemName: "lock") }
+                        else {
+                            Image(provider.lowercased()).renderingMode(.template).resizable()
+                                .frame(width: 20, height: 20).accessibilityHidden(true)
+                        }
+                        Text(custom ? "Connect device" : "Continue with " + provider)
                     }.frame(maxWidth: .infinity, minHeight: 32)
                 }.buttonStyle(.glass).tint(.primary)
             }
@@ -262,6 +293,21 @@ struct Home: View {
                         pending.removeAll { $0.id == tab.id }
                     }
                 }
+            }
+            if custom {
+                Text("Optional encrypted alerts use OpenTab’s relay. It sees your push token and timing. Your server encrypts the title and keeps the link.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button(relayEnabled ? "Turn off encrypted alerts" : "Enable encrypted alerts") {
+                    perform {
+                        if relayEnabled {
+                            try await API.setRelay(nil)
+                            relayEnabled = false
+                            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+                        } else {
+                            try await enablePush()
+                        }
+                    }
+                }.padding(.vertical, 12)
             }
             HStack {
                 Text("Your devices").font(.system(.title2, design: .rounded, weight: .bold))
@@ -343,18 +389,41 @@ struct Home: View {
         if custom { pending = try await API.request("/v1/pending") }
     }
 
+    private func openNotification() {
+        guard !busy, hasSession, let sealed = notifications.tapped else { return }
+        notifications.tapped = nil
+        perform {
+            guard let preview = try Credential.connection().preview(["sealed": sealed]),
+                  let tab: PendingTab = try await API.request("/v1/received", body: ["id": preview.id]),
+                  tab.id == preview.id, tab.url.isWebLink else {
+                throw OpenTabError.failed("This tab is no longer available.")
+            }
+            if await UIApplication.shared.open(tab.url) {
+                try await API.update("/v1/ack", ["id": tab.id])
+                pending.removeAll { $0.id == tab.id }
+            }
+        }
+    }
+
     private func refresh() {
         perform {
             let connection = try Credential.connection()
             server = connection.server
             hasSession = connection.token != nil
+            relayEnabled = connection.custom && connection.alerts != nil
             if hasSession {
                 try await load()
-                if custom { return }
+                if custom && !relayEnabled && !requestingRelay { return }
                 let settings = await UNUserNotificationCenter.current().notificationSettings()
                 if settings.authorizationStatus == .authorized {
                     if let token = notifications.token { try await saveToken(token) }
                     else { UIApplication.shared.registerForRemoteNotifications() }
+                } else if custom {
+                    requestingRelay = false
+                    if relayEnabled {
+                        try await API.setRelay(nil)
+                        relayEnabled = false
+                    }
                 } else if profile?.devices.contains(where: { $0.id == profile?.current && $0.available }) == true {
                     try await API.update("/v1/push", ["token": nil])
                     try await load()
@@ -367,17 +436,30 @@ struct Home: View {
         let center = UNUserNotificationCenter.current()
         if await center.notificationSettings().authorizationStatus == .denied,
            let settings = URL(string: UIApplication.openNotificationSettingsURLString) {
+            requestingRelay = custom
             returningFromSettings = true
             await UIApplication.shared.open(settings)
             return
         }
         if try await center.requestAuthorization(options: [.alert, .sound]) {
+            requestingRelay = custom
             if let token = notifications.token { try await saveToken(token) }
             else { UIApplication.shared.registerForRemoteNotifications() }
         } else { message = "Allow notifications in Settings to receive tabs." }
     }
 
     private func saveToken(_ token: String) async throws {
+        if custom {
+            defer { requestingRelay = false }
+            let connection = try Credential.connection()
+            guard requestingRelay || relayEnabled else { return }
+            if let alerts = connection.alerts, alerts.address == token,
+               Date().timeIntervalSince(alerts.renewed) < 7 * 86400 { return }
+            let key = connection.alerts?.key ?? SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+            try await API.setRelay(EncryptedAlerts(key: key, address: token, renewed: Date()))
+            relayEnabled = true
+            return
+        }
         try await API.update("/v1/push", ["token": token])
         try await load()
     }
@@ -385,6 +467,10 @@ struct Home: View {
     private func clear() throws {
         try Credential.save(Connection(server: server, token: nil))
         pending = []
+        relayEnabled = false
+        requestingRelay = false
+        notifications.tapped = nil
+        deferredToken = nil
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         notifications.failure = nil
         draft = nil
@@ -393,8 +479,9 @@ struct Home: View {
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
         Task { @MainActor in
-            busy = true
             message = nil
             defer { busy = false }
             do { try await action() }
@@ -421,7 +508,7 @@ private struct ServerSettings: View {
                         .autocorrectionDisabled().accessibilityLabel("HTTPS address")
                     Button("Use default server") { server = Connection.defaultServer }
                 } footer: {
-                    Text("Only use a server you trust. It can see your tabs. Use the same address on every device. On private servers, open OpenTab or refresh to receive tabs.")
+                    Text("Only use a server you trust. It can see your tabs. Use the same address on every device. Open OpenTab to see received tabs or enable encrypted alerts.")
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }

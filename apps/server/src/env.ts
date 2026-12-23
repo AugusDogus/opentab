@@ -5,6 +5,9 @@ export interface Env {
   DB: D1Database;
   INBOX: DurableObjectNamespace<Inbox>;
   SELF_HOSTED?: string;
+  ASSETS?: Fetcher;
+  RELAY_LIMIT?: RateLimit;
+  SETUP_CODE?: string;
   OWNER_EMAIL?: string;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;

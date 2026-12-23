@@ -8,17 +8,8 @@
   },
   "cloudflare": {
     "bindings": {
-      "BETTER_AUTH_SECRET": {
-        "description": "Generate a new random secret with `openssl rand -hex 32`."
-      },
-      "GITHUB_CLIENT_ID": {
-        "description": "Client ID of your [GitHub OAuth app](https://github.com/settings/applications/new). Use https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/api/auth/callback/github as its callback."
-      },
-      "GITHUB_CLIENT_SECRET": {
-        "description": "Generate a client secret in that GitHub OAuth app."
-      },
-      "OWNER_EMAIL": {
-        "description": "Your verified primary GitHub email. Only this address may connect devices."
+      "SETUP_CODE": {
+        "description": "Generate a private pairing code with `openssl rand -hex 16`. Save these 32 characters in your password manager. Enter the same code on each device."
       }
     }
   },

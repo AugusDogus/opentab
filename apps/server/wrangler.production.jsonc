@@ -10,8 +10,9 @@
   "assets": {
     "directory": "dist",
     "html_handling": "force-trailing-slash",
-    "run_worker_first": ["/api/*", "/v1/*", "/health"],
+    "run_worker_first": ["/pair/*", "/api/*", "/v1/*", "/health"],
   },
+  "ratelimits": [{ "name": "RELAY_LIMIT", "namespace_id": "82301", "simple": { "limit": 30, "period": 60 } }],
   "vars": { "BETTER_AUTH_URL": "https://opentab.sh" },
   "d1_databases": [
     {

@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { betterAuth } from "better-auth/minimal";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { and, eq, gt, lt } from "drizzle-orm";
@@ -61,7 +62,7 @@ const Challenge = Schema.Struct({
   platform: Platform,
   challenge: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
 });
-const Review = Schema.Struct({
+const CodeGrant = Schema.Struct({
   ...Challenge.fields,
   accessCode: Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/)),
 });
@@ -76,7 +77,7 @@ export function reviewEnabled(env: Env, id: string) {
 }
 
 async function reviewAccount(env: Env, input: unknown) {
-  if (!Schema.is(Review)(input)) return;
+  if (!Schema.is(CodeGrant)(input)) return;
   const hash = await digest(input.accessCode);
   const id = reviewPrefix + hash;
   if (!reviewEnabled(env, id)) return;
@@ -91,6 +92,26 @@ async function reviewAccount(env: Env, input: unknown) {
     .onConflictDoNothing({ target: schema.user.id });
   return id;
 }
+export const privateOwner = "private-owner";
+export function pairingMode(env: Env) {
+  return env.SELF_HOSTED === "true" && !!env.SETUP_CODE;
+}
+
+async function pair(env: Env, input: unknown) {
+  if (!env.SETUP_CODE || !Schema.is(CodeGrant)(input)) return;
+  const encoder = new TextEncoder();
+  if (!timingSafeEqual(encoder.encode(env.SETUP_CODE), encoder.encode(input.accessCode))) return;
+  await database(env)
+    .insert(schema.user)
+    .values({
+      id: privateOwner,
+      name: "Private OpenTab",
+      email: "owner@opentab.invalid",
+    })
+    .onConflictDoNothing({ target: schema.user.id });
+  return privateOwner;
+}
+
 const Exchange = Schema.Struct({
   verifier: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   code: Schema.NonEmptyString,
@@ -103,6 +124,8 @@ const invalid = () =>
   );
 export async function authorize(request: Request, env: Env) {
   const path = new URL(request.url).pathname;
+  const pairing = pairingMode(env);
+  if (pairing && path !== "/api/pair" && path !== "/api/exchange") return invalid();
   if (path.startsWith("/api/auth/")) return auth(env).handler(request);
   if (
     request.method !== "POST" ||
@@ -113,7 +136,7 @@ export async function authorize(request: Request, env: Env) {
   const input: unknown = await request.json().catch(() => null);
   const { grant, device } = schema;
   if (
-    (path === "/api/grant" || path === "/api/review") &&
+    (path === "/api/grant" || path === "/api/review" || (pairing && path === "/api/pair")) &&
     request.headers.get("origin") === env.BETTER_AUTH_URL &&
     Schema.is(Challenge)(input)
   ) {
@@ -121,6 +144,7 @@ export async function authorize(request: Request, env: Env) {
       path === "/api/grant" ? await auth(env).api.getSession({ headers: request.headers }) : null;
     if (
       env.SELF_HOSTED === "true" &&
+      !pairing &&
       (!session?.user.emailVerified ||
         session.user.email.toLowerCase() !== env.OWNER_EMAIL?.trim().toLowerCase())
     ) {
@@ -129,7 +153,11 @@ export async function authorize(request: Request, env: Env) {
         { status: 403 },
       );
     }
-    const userId = path === "/api/review" ? await reviewAccount(env, input) : session?.user.id;
+    const userId = pairing
+      ? await pair(env, input)
+      : path === "/api/review"
+        ? await reviewAccount(env, input)
+        : session?.user.id;
     if (!userId) return invalid();
     const code = crypto.randomUUID();
     const redirect =
@@ -161,7 +189,7 @@ export async function authorize(request: Request, env: Env) {
         ),
       )
       .returning();
-    if (!issued) return invalid();
+    if (!issued || pairing !== (issued.userId === privateOwner)) return invalid();
     const review = isReviewAccount(issued.userId);
     if (review && !reviewEnabled(env, issued.userId)) return invalid();
     const token = crypto.randomUUID() + crypto.randomUUID();

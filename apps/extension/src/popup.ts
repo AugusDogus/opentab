@@ -181,7 +181,10 @@ const Popup = Html.component({ name: "Popup", model: Model, message: Message }).
                 (name, i) =>
                   button(Action.Login({ provider: name.toLowerCase() }))
                     .class(i === 0 ? "primary" : "provider")
-                    .children(icon(name.toLowerCase()), "Continue with " + name),
+                    .children(
+                      server === defaultServer ? icon(name.toLowerCase()) : icon("phone"),
+                      server === defaultServer ? "Continue with " + name : "Connect device",
+                    ),
               ),
               settings(server === defaultServer ? "Use your own server" : new URL(server).host),
             ),

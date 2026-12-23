@@ -3,6 +3,7 @@ import { Platform } from "@opentab/core/api";
 import "./auth-page";
 import "./review.css";
 
+const pairing = location.pathname === "/pair/";
 const params = new URLSearchParams(location.search);
 const platform = params.get("platform");
 const challenge = params.get("challenge");
@@ -28,7 +29,9 @@ if (
     event.preventDefault();
     if (button.disabled) return;
     const accessCode = input.value.trim().toLowerCase();
-    const invalid = "Check the access code in the review instructions and try again.";
+    const invalid = pairing
+      ? "Check the 32-character setup code for this server and try again."
+      : "Check the access code in the review instructions and try again.";
     if (!/^[a-f0-9]{32}$/.test(accessCode)) {
       error.textContent = invalid;
       return;
@@ -36,12 +39,17 @@ if (
     error.textContent = "";
     button.disabled = true;
     try {
-      const response = await fetch("/api/review", {
+      const response = await fetch(pairing ? "/api/pair" : "/api/review", {
         method: "POST",
         headers: { "content-type": "application/json" },
         credentials: "omit",
         body: JSON.stringify({ accessCode, challenge, platform }),
       });
+      if (pairing && response.status === 503) {
+        error.textContent =
+          "Set SETUP_CODE to 32 lowercase hexadecimal characters in your Worker secrets.";
+        return;
+      }
       if (response.status === 400) {
         error.textContent = invalid;
         return;

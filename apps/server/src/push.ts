@@ -5,7 +5,8 @@ import type { Env } from "./env";
 
 const Access = Schema.Struct({ access_token: Schema.NonEmptyString });
 const google = "https://oauth2.googleapis.com/token";
-const sendAndroid = async (env: Env, token: string, tab: Send) => {
+type Preview = { sealed: string };
+const sendAndroid = async (env: Env, token: string, tab: Send | Preview) => {
   const key = await importPKCS8(env.FCM_PRIVATE_KEY.replaceAll("\\n", "\n"), "RS256");
   const assertion = await new SignJWT({
     scope: "https://www.googleapis.com/auth/firebase.messaging",
@@ -37,7 +38,10 @@ const sendAndroid = async (env: Env, token: string, tab: Send) => {
       body: JSON.stringify({
         message: {
           token,
-          data: { url: tab.url, title: tab.title ?? tab.url },
+          data:
+            "sealed" in tab
+              ? { sealed: tab.sealed }
+              : { url: tab.url, title: tab.title ?? tab.url },
           android: { priority: "high" },
         },
       }),
@@ -80,7 +84,7 @@ async function appleAuthorization(env: Env) {
   return jwt;
 }
 
-const sendApple = async (env: Env, token: string, tab: Send) => {
+const sendApple = async (env: Env, token: string, tab: Send | Preview) => {
   const jwt = await appleAuthorization(env);
   if (!jwt) return false;
   const host =
@@ -92,13 +96,31 @@ const sendApple = async (env: Env, token: string, tab: Send) => {
       "apns-topic": "sh.opentab",
       "apns-push-type": "alert",
     },
-    body: JSON.stringify({
-      aps: { alert: { title: "OpenTab", body: tab.title ?? tab.url }, sound: "default" },
-      url: tab.url,
-    }),
+    body: JSON.stringify(
+      "sealed" in tab
+        ? {
+            aps: {
+              alert: { title: "OpenTab", body: "You received a tab" },
+              sound: "default",
+              "mutable-content": 1,
+            },
+            sealed: tab.sealed,
+          }
+        : {
+            aps: { alert: { title: "OpenTab", body: tab.title ?? tab.url }, sound: "default" },
+            url: tab.url,
+          },
+    ),
   });
   return result.ok;
 };
+
+export const sendEncrypted = (
+  env: Env,
+  platform: "android" | "ios",
+  token: string,
+  sealed: string,
+) => (platform === "ios" ? sendApple(env, token, { sealed }) : sendAndroid(env, token, { sealed }));
 
 export const notify = (env: Env) => (platform: "ios" | "android", token: string, tab: Send) => {
   const failed = () => new Unavailable({ message: "The push service could not accept the tab." });

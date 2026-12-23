@@ -34,6 +34,10 @@ export const Send = Schema.Struct({
 });
 export type Send = typeof Send.Type;
 export const Delivery = Schema.Struct({ accepted: Schema.Int, failed: Schema.Int });
+export const RelayRegistration = Schema.Struct({
+  handle: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.-]{100,2400}$/)),
+  key: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9+/]{43}=$/)),
+});
 export const Tab = Schema.Struct({
   id: Schema.String,
   url: WebUrl,
@@ -71,6 +75,12 @@ export const Api = HttpApi.make("OpenTab").add(
       success: ok,
       error,
     }),
+    Endpoint.post("relay", "/v1/relay", {
+      payload: Schema.Struct({ registration: Schema.NullOr(RelayRegistration) }),
+      success: ok,
+      error,
+    }),
+    Endpoint.post("received", "/v1/received", { payload: id, success: Schema.NullOr(Tab), error }),
     Endpoint.post("remove", "/v1/remove", { payload: id, success: ok, error }),
     Endpoint.post("deleteAccount", "/v1/delete-account", { success: ok, error }),
     Endpoint.post("send", "/v1/send", { payload: Send, success: Delivery, error }),

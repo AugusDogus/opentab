@@ -8,10 +8,17 @@
 
 /* Begin PBXBuildFile section */
 		1DAD1B89F7D4DAFAAC999FA8 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9A0017BE750E2F2887F852F5 /* Foundation.framework */; };
+		71E6554BFB754C659A26FB35 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9A0017BE750E2F2887F852F5 /* Foundation.framework */; };
 		27A8BC7C76BB738CE8651F30 /* API.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17C4358ACDC31BBEA652CFDA /* API.swift */; };
+		E82E3C87DFC04C1BA0A9A988 /* Preview.swift in Sources */ = {isa = PBXBuildFile; fileRef = E598204BF71A4080AE96847A /* Preview.swift */; };
+		6D9086C3681542D0B0CF138D /* API.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17C4358ACDC31BBEA652CFDA /* API.swift */; };
+		4C95503D26784F39BC477645 /* Preview.swift in Sources */ = {isa = PBXBuildFile; fileRef = E598204BF71A4080AE96847A /* Preview.swift */; };
 		480CC4F718A91FC7C9FBA38A /* API.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17C4358ACDC31BBEA652CFDA /* API.swift */; };
+		A85C22A4CC0740FC9D88914A /* Preview.swift in Sources */ = {isa = PBXBuildFile; fileRef = E598204BF71A4080AE96847A /* Preview.swift */; };
 		4AA6AA74D645574F4B2E9B01 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA9707012D3F33C68982AA1B /* ShareViewController.swift */; };
+		C45112CA04A247A09D8BAACC /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD99EEDC3FBF4B439B3DC53F /* NotificationService.swift */; };
 		ACE94CC289BF7C0BDB0C52BB /* Share.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 576EDB81BC7D5625764DB824 /* Share.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		EC1BE16C35654A10AA2F51A2 /* Notification.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = BA08507BAAC540E683800F68 /* Notification.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D387F75E84AD3F19A6A82910 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 00C24D977C4CD343DD1C378E /* Assets.xcassets */; };
 		F29AFBCBBFCE8C6D010908BC /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9A0017BE750E2F2887F852F5 /* Foundation.framework */; };
 		F49AEFD9B711784152B0EA5A /* OpenTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CE35BFEADAFDFA191FC6B2F /* OpenTab.swift */; };
@@ -26,6 +33,13 @@
 			remoteGlobalIDString = 8C9454A021BDC64D8B165B00;
 			remoteInfo = Share;
 		};
+		E4F5A5B67C87422193CBD913 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 2EB6D09EDF24BC279E23EF0A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 2918707708CD4389A9B3CE2E;
+			remoteInfo = Notification;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -36,6 +50,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				ACE94CC289BF7C0BDB0C52BB /* Share.appex in Embed App Extensions */,
+				EC1BE16C35654A10AA2F51A2 /* Notification.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -45,12 +60,15 @@
 /* Begin PBXFileReference section */
 		00C24D977C4CD343DD1C378E /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = App/Assets.xcassets; sourceTree = "<group>"; };
 		17C4358ACDC31BBEA652CFDA /* API.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = API.swift; path = Shared/API.swift; sourceTree = "<group>"; };
+		E598204BF71A4080AE96847A /* Preview.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Preview.swift; path = Shared/Preview.swift; sourceTree = "<group>"; };
 		1CE35BFEADAFDFA191FC6B2F /* OpenTab.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = OpenTab.swift; path = App/OpenTab.swift; sourceTree = "<group>"; };
 		8D31A83AB32A4D1D9DFDAF13 /* Composer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Composer.swift; path = App/Composer.swift; sourceTree = "<group>"; };
 		576EDB81BC7D5625764DB824 /* Share.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Share.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		BA08507BAAC540E683800F68 /* Notification.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Notification.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		9A0017BE750E2F2887F852F5 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		EF5AD0F21575B893C3539467 /* OpenTab.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenTab.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FA9707012D3F33C68982AA1B /* ShareViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ShareViewController.swift; path = Share/ShareViewController.swift; sourceTree = "<group>"; };
+		FD99EEDC3FBF4B439B3DC53F /* NotificationService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = NotificationService.swift; path = Notification/NotificationService.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -70,6 +88,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		EED38041D7034D1DBFB49E56 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				71E6554BFB754C659A26FB35 /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -78,6 +104,7 @@
 			children = (
 				EF5AD0F21575B893C3539467 /* OpenTab.app */,
 				576EDB81BC7D5625764DB824 /* Share.appex */,
+				BA08507BAAC540E683800F68 /* Notification.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -104,9 +131,11 @@
 				0DFB29B05C6C3A7AF94C6A18 /* Products */,
 				42A5B45119BBE8FE7A910497 /* Frameworks */,
 				17C4358ACDC31BBEA652CFDA /* API.swift */,
+				E598204BF71A4080AE96847A /* Preview.swift */,
 				1CE35BFEADAFDFA191FC6B2F /* OpenTab.swift */,
 				8D31A83AB32A4D1D9DFDAF13 /* Composer.swift */,
 				FA9707012D3F33C68982AA1B /* ShareViewController.swift */,
+				FD99EEDC3FBF4B439B3DC53F /* NotificationService.swift */,
 				00C24D977C4CD343DD1C378E /* Assets.xcassets */,
 			);
 			sourceTree = "<group>";
@@ -131,6 +160,23 @@
 			productReference = 576EDB81BC7D5625764DB824 /* Share.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		2918707708CD4389A9B3CE2E /* Notification */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C202AD77BBE943DFBC0C48BE /* Build configuration list for PBXNativeTarget "Notification" */;
+			buildPhases = (
+				A3C8F49C2553402293C5CE71 /* Sources */,
+				EED38041D7034D1DBFB49E56 /* Frameworks */,
+				8F87D48EA3634532955855D0 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Notification;
+			productName = Notification;
+			productReference = BA08507BAAC540E683800F68 /* Notification.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		DB8703CED573DDC9557C165B /* OpenTab */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = D6F07DBEA46C41B8FAADE565 /* Build configuration list for PBXNativeTarget "OpenTab" */;
@@ -145,6 +191,7 @@
 			);
 			dependencies = (
 				13BAE32E9CC405D48DFC9B2F /* PBXTargetDependency */,
+				3B88D5C3984F4158AF2E7238 /* PBXTargetDependency */,
 			);
 			name = OpenTab;
 			productName = OpenTab;
@@ -177,12 +224,20 @@
 			targets = (
 				DB8703CED573DDC9557C165B /* OpenTab */,
 				8C9454A021BDC64D8B165B00 /* Share */,
+				2918707708CD4389A9B3CE2E /* Notification */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		542E4A06A2EBA2755B182240 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8F87D48EA3634532955855D0 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -219,7 +274,18 @@
 			buildActionMask = 2147483647;
 			files = (
 				27A8BC7C76BB738CE8651F30 /* API.swift in Sources */,
+				E82E3C87DFC04C1BA0A9A988 /* Preview.swift in Sources */,
 				4AA6AA74D645574F4B2E9B01 /* ShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A3C8F49C2553402293C5CE71 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6D9086C3681542D0B0CF138D /* API.swift in Sources */,
+				4C95503D26784F39BC477645 /* Preview.swift in Sources */,
+				C45112CA04A247A09D8BAACC /* NotificationService.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -228,6 +294,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				480CC4F718A91FC7C9FBA38A /* API.swift in Sources */,
+				A85C22A4CC0740FC9D88914A /* Preview.swift in Sources */,
 				F49AEFD9B711784152B0EA5A /* OpenTab.swift in Sources */,
 				8D31A83AB32A4D1D9DFDAF12 /* Composer.swift in Sources */,
 			);
@@ -241,6 +308,12 @@
 			name = Share;
 			target = 8C9454A021BDC64D8B165B00 /* Share */;
 			targetProxy = A19C101268AFFA53AF5889C2 /* PBXContainerItemProxy */;
+		};
+		3B88D5C3984F4158AF2E7238 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = Notification;
+			target = 2918707708CD4389A9B3CE2E /* Notification */;
+			targetProxy = E4F5A5B67C87422193CBD913 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -404,6 +477,28 @@
 			};
 			name = Release;
 		};
+		1FF83BB0211B49C3B9DCF424 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = Share/Share.entitlements;
+				PROVISIONING_PROFILE_SPECIFIER = "$(NOTIFICATION_PROFILE)";
+				CURRENT_PROJECT_VERSION = 9;
+				INFOPLIST_FILE = Notification/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.0.9;
+				OPENTAB_SERVER = "https://opentab.sh";
+				PRODUCT_BUNDLE_IDENTIFIER = sh.opentab.notification;
+				PUSH_ENVIRONMENT = production;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 		CFB2FBB3566EF447E5169D7D /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -416,6 +511,26 @@
 				MARKETING_VERSION = 0.0.9;
 				OPENTAB_SERVER = "https://opentab.sh";
 				PRODUCT_BUNDLE_IDENTIFIER = sh.opentab.share-extension;
+				PUSH_ENVIRONMENT = development;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		469DAA4C104D418BAF0D0BB7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = Share/Share.entitlements;
+				CURRENT_PROJECT_VERSION = 9;
+				INFOPLIST_FILE = Notification/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.0.9;
+				OPENTAB_SERVER = "https://opentab.sh";
+				PRODUCT_BUNDLE_IDENTIFIER = sh.opentab.notification;
 				PUSH_ENVIRONMENT = development;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -461,6 +576,15 @@
 			buildConfigurations = (
 				89816AFF1DEAF4DC040AA741 /* Release */,
 				CFB2FBB3566EF447E5169D7D /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C202AD77BBE943DFBC0C48BE /* Build configuration list for PBXNativeTarget "Notification" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1FF83BB0211B49C3B9DCF424 /* Release */,
+				469DAA4C104D418BAF0D0BB7 /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

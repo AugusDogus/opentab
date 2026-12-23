@@ -13,7 +13,9 @@ const playReview = randomUUID().replaceAll("-", "");
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const appleKey = generateKeyPairSync("ec", { namedCurve: "P-256" });
 let appleSecret: string | null = null;
-const createRuntime = (owner?: string) =>
+const previews: string[] = [];
+const setupCode = randomUUID().replaceAll("-", "");
+const createRuntime = (owner?: string, pairing = false) =>
   new Miniflare(
     convertV4MiniflareOptions({
       modules: true,
@@ -22,7 +24,9 @@ const createRuntime = (owner?: string) =>
       compatibilityFlags: ["nodejs_compat"],
       d1Databases: ["DB"],
       durableObjects: { INBOX: { className: "Inbox", useSQLite: true } },
+      ratelimits: { RELAY_LIMIT: { namespace_id: "82301", simple: { limit: 30, period: 60 } } },
       bindings: {
+        ...(pairing ? { SETUP_CODE: setupCode } : {}),
         ...(owner === undefined
           ? { BETTER_AUTH_URL: "https://test.local" }
           : { SELF_HOSTED: "true", OWNER_EMAIL: owner }),
@@ -48,6 +52,12 @@ const createRuntime = (owner?: string) =>
       },
       async outboundService(request) {
         switch (request.url) {
+          case "https://opentab.sh/api/relay/send":
+            previews.push(await request.text());
+            return new WorkerResponse(null, { status: 503 });
+          case "https://api.sandbox.push.apple.com/3/device/" + "a".repeat(64):
+            notifications.push(await request.json());
+            return WorkerResponse.json({});
           case "https://appleid.apple.com/auth/token":
             appleSecret = new URLSearchParams(await request.text()).get("client_secret");
             return WorkerResponse.json({ error: "invalid_grant" }, { status: 400 });
@@ -514,5 +524,174 @@ it("limits private grants to the verified owner and queues mobile tabs without p
     expect(await pending(browser)).toEqual([]);
   } finally {
     await Promise.all([instance.dispose(), other.dispose()]);
+  }
+});
+
+it("pairs with a setup code and sends only encrypted previews through an opt-in relay", async () => {
+  const instance = createRuntime("", true);
+  const origin = "https://private.example.org";
+  const post = (path: string, body: unknown, token = "") =>
+    instance.dispatchFetch(origin + path, {
+      method: "POST",
+      headers: { origin, authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const proof = hash(randomUUID());
+  const pair = async (platform: string) => {
+    const response = await post("/api/pair", {
+      accessCode: setupCode,
+      platform,
+      challenge: hash(proof),
+    });
+    const { redirect } = Schema.decodeUnknownSync(Schema.Struct({ redirect: Schema.String }))(
+      await response.json(),
+    );
+    const url = new URL(redirect);
+    const input = {
+      name: platform,
+      verifier: proof,
+      code: url.hash.slice(1) || url.searchParams.get("code"),
+    };
+    const exchange = await post("/api/exchange", input);
+    const { token } = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }))(
+      await exchange.json(),
+    );
+    expect((await post("/api/exchange", input)).status).toBe(400);
+    return token;
+  };
+  try {
+    await migrate(instance);
+    const start = await instance.dispatchFetch(origin + "/login/?challenge=xyz", {
+      redirect: "manual",
+    });
+    expect(start.headers.get("location")).toBe(origin + "/pair/?challenge=xyz");
+    expect(
+      (
+        await post("/api/pair", {
+          accessCode: "a".repeat(32),
+          platform: "ios",
+          challenge: hash(proof),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await post("/api/review", {
+          accessCode: appleReview,
+          platform: "ios",
+          challenge: hash(proof),
+        })
+      ).status,
+    ).toBe(400);
+    const wrongOrigin = await instance.dispatchFetch(origin + "/api/pair", {
+      method: "POST",
+      headers: { origin: "https://another.example.org", "content-type": "application/json" },
+      body: JSON.stringify({ accessCode: setupCode, platform: "browser", challenge: hash(proof) }),
+    });
+    expect(wrongOrigin.status).toBe(400);
+    expect(
+      (
+        await call("/api/pair", "", {
+          accessCode: setupCode,
+          platform: "browser",
+          challenge: hash(proof),
+        })
+      ).status,
+    ).toBe(400);
+    const sender = await pair("browser");
+    const phone = await pair("ios");
+    const android = await pair("android");
+    const key = crypto.getRandomValues(new Uint8Array(32));
+    const previewKey = await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["decrypt"]);
+    const url = "https://private.example.org/super-secret";
+    const title = "🍎 Private title";
+    const register = async (token: string, platform: string, address: string) => {
+      const response = await call("/api/relay/register", "", { platform, token: address });
+      expect(response.status).toBe(200);
+      const { handle } = Schema.decodeUnknownSync(Schema.Struct({ handle: Schema.String }))(
+        await response.json(),
+      );
+      expect(handle).not.toContain(address);
+      const registration = { handle, key: Buffer.from(key).toString("base64") };
+      expect((await post("/v1/relay", { registration }, token)).status).toBe(200);
+      return handle;
+    };
+    const handles = [
+      await register(phone, "ios", "a".repeat(64)),
+      await register(android, "android", "b".repeat(128)),
+    ];
+    const profile = await instance.dispatchFetch(origin + "/v1/profile", {
+      headers: { authorization: "Bearer " + sender },
+    });
+    const visible = await profile.text();
+    expect(visible).not.toContain(Buffer.from(key).toString("base64"));
+    for (const handle of handles) expect(visible).not.toContain(handle);
+    expect((await post("/v1/relay", { registration: null }, sender)).status).toBe(400);
+    expect(
+      (await post("/api/relay/register", { platform: "ios", token: "a".repeat(64) })).status,
+    ).toBe(404);
+    expect(await (await post("/v1/send", { url, title }, sender)).json()).toEqual({
+      accepted: 2,
+      failed: 0,
+    });
+    await vi.waitFor(() => expect(previews).toHaveLength(2));
+    for (const raw of previews) {
+      const packet = Schema.decodeUnknownSync(
+        Schema.Struct({ handle: Schema.String, sealed: Schema.String }),
+      )(JSON.parse(raw));
+      expect(Object.keys(JSON.parse(raw)).sort()).toEqual(["handle", "sealed"]);
+      expect(raw).not.toContain(url);
+      expect(raw).not.toContain(title);
+      expect(raw).not.toContain(Buffer.from(key).toString("base64"));
+      const combined = Buffer.from(packet.sealed, "base64");
+      expect(combined.length).toBe(1052);
+      const plain = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: combined.subarray(0, 12) },
+        previewKey,
+        combined.subarray(12),
+      );
+      const preview = Schema.decodeUnknownSync(
+        Schema.Struct({ id: Schema.String, title: Schema.String }),
+      )(JSON.parse(new TextDecoder().decode(plain)));
+      expect(preview.title).toBe(title);
+      const ios = packet.handle === handles[0];
+      expect(
+        await (await post("/v1/received", { id: preview.id }, ios ? phone : android)).json(),
+      ).toMatchObject({ url, title });
+      expect(
+        await (await post("/v1/received", { id: preview.id }, ios ? android : phone)).json(),
+      ).toBeNull();
+      expect(
+        (await call("/api/relay/send", "", { ...packet, handle: "x" + packet.handle.slice(1) }))
+          .status,
+      ).toBe(400);
+      expect((await call("/api/relay/send", "", packet)).status).toBe(204);
+      const delivered = notifications.at(-1);
+      if (ios)
+        expect(delivered).toEqual({
+          aps: {
+            alert: { title: "OpenTab", body: "You received a tab" },
+            sound: "default",
+            "mutable-content": 1,
+          },
+          sealed: packet.sealed,
+        });
+      else expect(delivered).toMatchObject({ message: { data: { sealed: packet.sealed } } });
+      expect(JSON.stringify(delivered)).not.toContain(url);
+      expect(JSON.stringify(delivered)).not.toContain(title);
+    }
+    for (const device of [phone, android])
+      expect((await post("/v1/relay", { registration: null }, device)).status).toBe(200);
+    await post("/v1/send", { url }, sender);
+    expect(
+      await (
+        await instance.dispatchFetch(origin + "/v1/pending", {
+          headers: { authorization: "Bearer " + phone },
+        })
+      ).json(),
+    ).toHaveLength(2);
+    expect(previews).toHaveLength(2);
+  } finally {
+    await instance.dispose();
   }
 });

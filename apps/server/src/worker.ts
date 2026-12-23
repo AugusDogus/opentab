@@ -5,8 +5,16 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { Api, Problem, SignedOut, Unavailable } from "@opentab/core/api";
 import { DeliveryService, send } from "@opentab/core/delivery";
 import { device, user } from "@opentab/db";
-import { authorize, digest, isReviewAccount, reviewEnabled } from "./auth";
+import {
+  authorize,
+  digest,
+  isReviewAccount,
+  pairingMode,
+  privateOwner,
+  reviewEnabled,
+} from "./auth";
 import { database, type Env } from "./env";
+import { relay } from "./relay";
 import { appleConfigured, notify } from "./push";
 
 export { Inbox } from "./inbox";
@@ -30,12 +38,14 @@ async function authenticated(request: Request, env: Env) {
           and(
             eq(device.tokenHash, await digest(token)),
             gt(device.expiresAt, Date.now()),
-            env.SELF_HOSTED === "true"
-              ? and(
-                  eq(user.emailVerified, true),
-                  sql`lower(${user.email}) = ${env.OWNER_EMAIL?.trim().toLowerCase() ?? ""}`,
-                )
-              : undefined,
+            pairingMode(env)
+              ? eq(user.id, privateOwner)
+              : env.SELF_HOSTED === "true"
+                ? and(
+                    eq(user.emailVerified, true),
+                    sql`lower(${user.email}) = ${env.OWNER_EMAIL?.trim().toLowerCase() ?? ""}`,
+                  )
+                : undefined,
           ),
         )
     : [];
@@ -100,6 +110,18 @@ async function authenticated(request: Request, env: Env) {
           return ok;
         });
       })
+      .handle("relay", ({ payload }) => {
+        if (env.SELF_HOSTED !== "true" || current.platform === "browser")
+          return Effect.fail(
+            new Problem({ message: "Only private mobile devices can enable the relay." }),
+          );
+        return query(async () => {
+          const pushToken = payload.registration ? JSON.stringify(payload.registration) : null;
+          await db.update(device).set({ pushToken }).where(eq(device.id, current.id));
+          return ok;
+        });
+      })
+      .handle("received", ({ payload }) => query(() => inbox().received(current.id, payload.id)))
       .handle("remove", ({ payload }) =>
         query(() => inbox().remove(current.owner, payload.id)).pipe(
           Effect.flatMap((removed) =>
@@ -142,25 +164,38 @@ export default {
   async fetch(request: Request, env: Env) {
     const path = new URL(request.url).pathname;
     try {
+      if (env.SELF_HOSTED === "true" && path === "/login/") {
+        if (pairingMode(env)) {
+          const target = new URL(request.url);
+          target.pathname = "/pair/";
+          return Response.redirect(target.toString(), 302);
+        }
+        if (env.ASSETS) return env.ASSETS.fetch(request);
+      }
       if (env.SELF_HOSTED === "true" && path === "/") {
         return new Response(
           "Private OpenTab server\n\nOn each device, choose Use your own server on the sign-in screen and enter " +
             new URL(request.url).origin +
-            ". Then continue with GitHub.",
+            (pairingMode(env)
+              ? ". Enter your private setup code to pair."
+              : ". Then continue with GitHub."),
           {
             headers: { "Content-Type": "text/plain; charset=utf-8", "X-Robots-Tag": "noindex" },
           },
         );
       }
       if (path === "/health") return Response.json({ ok: true });
+      if (path.startsWith("/api/relay/")) return await relay(request, env, path);
       if (path.startsWith("/api/")) {
         if (env.SELF_HOSTED !== "true") return await authorize(request, env);
         if (
-          !env.OWNER_EMAIL?.trim() ||
-          !env.GITHUB_CLIENT_ID ||
-          !env.GITHUB_CLIENT_SECRET ||
-          !env.BETTER_AUTH_SECRET ||
-          env.BETTER_AUTH_SECRET.length < 32
+          pairingMode(env)
+            ? !/^[a-f0-9]{32}$/.test(env.SETUP_CODE ?? "")
+            : !env.OWNER_EMAIL?.trim() ||
+              !env.GITHUB_CLIENT_ID ||
+              !env.GITHUB_CLIENT_SECRET ||
+              !env.BETTER_AUTH_SECRET ||
+              env.BETTER_AUTH_SECRET.length < 32
         ) {
           return Response.json(
             { message: "Finish configuring the OpenTab Worker secrets." },

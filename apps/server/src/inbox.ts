@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { and, eq, gt, sql } from "drizzle-orm";
 import type { Send } from "@opentab/core/api";
 import { device, user } from "@opentab/db";
+import { sendPreview } from "./relay";
 import { database, type Env } from "./env";
 
 // One object per account. Socket tags survive hibernation and identify the receiving browser.
@@ -37,7 +38,12 @@ export class Inbox extends DurableObject<Env> {
     // Serialize membership checks with revocation so stale sends cannot recreate deleted queues.
     return this.ctx.blockConcurrencyWhile(async () => {
       const recipients = await database(this.env)
-        .select({ id: device.id, expires: device.expiresAt })
+        .select({
+          id: device.id,
+          expires: device.expiresAt,
+          registration: device.pushToken,
+          platform: device.platform,
+        })
         .from(device)
         .where(
           and(
@@ -52,11 +58,15 @@ export class Inbox extends DurableObject<Env> {
       const next = Math.min(...recipients.map((d) => d.expires));
       const alarm = await storage.getAlarm();
       if (alarm === null || next < alarm) await storage.setAlarm(next);
+      const deliveries = recipients.map((recipient) => ({
+        ...recipient,
+        tabId: crypto.randomUUID(),
+      }));
       storage.transactionSync(() => {
-        for (const { id, expires } of recipients) {
+        for (const { id, expires, tabId } of deliveries) {
           storage.sql.exec(
             "INSERT INTO queue(id,target,url,title,expires) VALUES (?,?,?,?,?)",
-            crypto.randomUUID(),
+            tabId,
             id,
             tab.url,
             tab.title ?? null,
@@ -64,6 +74,16 @@ export class Inbox extends DurableObject<Env> {
           );
         }
       });
+      if (this.env.SELF_HOSTED === "true") {
+        for (const { registration, tabId, platform } of deliveries) {
+          if (!registration || platform === "browser") continue;
+          this.ctx.waitUntil(
+            sendPreview(registration, tabId, tab).catch(() => {
+              console.warn("Encrypted notification failed. Tab remains queued.");
+            }),
+          );
+        }
+      }
       this.wake(recipients.map((d) => d.id));
       return recipients.length;
     });
@@ -77,6 +97,19 @@ export class Inbox extends DurableObject<Env> {
         Date.now(),
       )
       .toArray();
+  }
+
+  received(target: string, id: string) {
+    return (
+      this.ctx.storage.sql
+        .exec<{ id: string; url: string; title: string | null }>(
+          "SELECT id,url,title FROM queue WHERE target = ? AND id = ? AND expires > ?",
+          target,
+          id,
+          Date.now(),
+        )
+        .toArray()[0] ?? null
+    );
   }
 
   ack(target: string, id: string) {

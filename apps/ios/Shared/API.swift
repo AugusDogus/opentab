@@ -42,6 +42,12 @@ struct PendingTab: Decodable, Identifiable {
     let url: URL
 }
 
+struct EncryptedAlerts: Codable {
+    let key: Data
+    let address: String
+    let renewed: Date
+}
+
 struct Connection: Codable {
     static var defaultServer: String {
         Bundle.main.object(forInfoDictionaryKey: "OpenTabServer") as? String ?? "https://opentab.sh"
@@ -49,7 +55,13 @@ struct Connection: Codable {
 
     let server: String
     let token: String?
+    var alerts: EncryptedAlerts?
     var custom: Bool { server != Self.defaultServer }
+
+    func preview(_ info: [AnyHashable: Any]) -> TabPreview? {
+        guard custom, token != nil, let alerts, let sealed = info["sealed"] as? String else { return nil }
+        return try? TabPreview.open(sealed, key: alerts.key)
+    }
 
     static func origin(_ input: String) -> String? {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -128,9 +140,33 @@ enum API {
         return url
     }
 
+    private struct Route: Decodable { let handle: String }
+    private struct Registration: Encodable { let handle: String; let key: Data }
+
+    static func setRelay(_ alerts: EncryptedAlerts?) async throws {
+        var connection = try Credential.connection()
+        guard connection.custom, let token = connection.token else { throw OpenTabError.signedOut }
+        var registration: Registration?
+        if let alerts {
+            let route: Route = try await request("/api/relay/register", body: ["platform": "ios", "token": alerts.address])
+            registration = Registration(handle: route.handle, key: alerts.key)
+        }
+        let body = try JSONEncoder().encode(["registration": registration])
+        let _: Success = try await send("/v1/relay", connection: connection, body: body)
+        guard try Credential.connection().token == token else { return }
+        connection.alerts = alerts
+        try Credential.save(connection)
+    }
+
     static func request<T: Decodable>(_ path: String, body: [String: String?]? = nil) async throws -> T {
         let connection = try Credential.connection()
-        var request = URLRequest(url: try endpoint(path, server: connection.server))
+        return try await send(path, connection: connection, body: body.map { try JSONEncoder().encode($0) })
+    }
+
+    private static func send<T: Decodable>(_ path: String, connection: Connection, body: Data?) async throws -> T {
+        let registering = path == "/api/relay/register"
+        let origin = registering ? "https://opentab.sh" : connection.server
+        var request = URLRequest(url: try endpoint(path, server: origin))
         request.httpShouldHandleCookies = false
         if path.hasPrefix("/v1/") {
             guard let token = connection.token else { throw OpenTabError.signedOut }
@@ -139,11 +175,11 @@ enum API {
         if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(body)
+            request.httpBody = body
         }
         let (data, response) = try await URLSession.shared.data(for: request, delegate: NoRedirects())
         let code = (response as? HTTPURLResponse)?.statusCode
-        if code == 401 { throw OpenTabError.signedOut }
+        if code == 401 && !registering { throw OpenTabError.signedOut }
         guard code == 200 else {
             let error = try? JSONDecoder().decode(Failure.self, from: data)
             throw OpenTabError.failed(error?.message ?? "OpenTab could not complete your request. Try again.")

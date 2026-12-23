@@ -6,6 +6,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,6 +15,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -21,6 +24,9 @@ import javax.crypto.spec.GCMParameterSpec
 class SignedOut : IOException("Sign in to OpenTab again.")
 
 class Api(context: Context) {
+    // FCM token rotation and the settings screen use different Api instances.
+    private companion object { val relayLock = Mutex() }
+
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
     private val key by lazy {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -43,31 +49,74 @@ class Api(context: Context) {
         get() = prefs.getString("verifier", null)
         set(value) { prefs.edit { putString("verifier", value) } }
 
-    private var token: String?
-        get() {
-            val stored = prefs.getString("token", null) ?: return null
-            val bytes = Base64.decode(stored, Base64.NO_WRAP)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
-            return cipher.doFinal(bytes, 12, bytes.size - 12).decodeToString()
-        }
-        set(value) {
-            val stored = value?.let {
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, key)
-                Base64.encodeToString(cipher.iv + cipher.doFinal(it.toByteArray()), Base64.NO_WRAP)
-            }
-            prefs.edit { putString("token", stored) }
-        }
+    private fun readSecret(name: String): String? {
+        val stored = prefs.getString(name, null) ?: return null
+        val bytes = Base64.decode(stored, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
+        return cipher.doFinal(bytes, 12, bytes.size - 12).decodeToString()
+    }
+
+    private fun protect(value: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        return Base64.encodeToString(cipher.iv + cipher.doFinal(value.toByteArray()), Base64.NO_WRAP)
+    }
 
     fun signedIn() = prefs.contains("token")
-    fun clear() { prefs.edit { remove("token"); remove("verifier") } }
+    fun clear() { prefs.edit { remove("token"); remove("verifier"); remove("previewKey"); remove("renewed") } }
+    val relayEnabled get() = custom && signedIn() && prefs.contains("previewKey")
+    val needsRenewal get() = System.currentTimeMillis() - prefs.getLong("renewed", 0) > 7 * 86_400_000L
+
+    suspend fun registerRelay(address: String, enable: Boolean = false) = relayLock.withLock {
+        withContext(Dispatchers.IO) {
+            val session = prefs.getString("token", null) ?: throw SignedOut()
+            if (!custom || (!enable && !relayEnabled)) return@withContext
+            val secret = readSecret("previewKey") ?: Base64.encodeToString(
+                ByteArray(32).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP)
+            val registration = JSONObject(fetch("/api/relay/register",
+                JSONObject().put("platform", "android").put("token", address)))
+            if (session != prefs.getString("token", null)) return@withContext
+            val payload = JSONObject().put("handle", registration.getString("handle")).put("key", secret)
+            fetch("/v1/relay", JSONObject().put("registration", payload), session)
+            if (session == prefs.getString("token", null)) {
+                prefs.edit {
+                    putString("previewKey", protect(secret))
+                    putLong("renewed", System.currentTimeMillis())
+                }
+            }
+        }
+    }
+
+    suspend fun disableRelay() = relayLock.withLock {
+        if (!relayEnabled) return@withLock
+        request("/v1/relay", JSONObject().put("registration", JSONObject.NULL))
+        prefs.edit { remove("previewKey"); remove("renewed") }
+    }
+
+    fun preview(sealed: String): Preview? {
+        if (!relayEnabled) return null
+        return runCatching {
+            val message = JSONObject(decryptPreview(readSecret("previewKey") ?: return null, sealed))
+            Preview(message.getString("id"), message.getString("title"))
+        }.getOrNull()
+    }
+
+    suspend fun received(sealed: String): PendingTab? = withContext(Dispatchers.IO) {
+        val preview = preview(sealed) ?: return@withContext null
+        val result = fetch("/v1/received", JSONObject().put("id", preview.id))
+        if (result == "null") return@withContext null
+        val tab = JSONObject(result)
+        if (tab.getString("id") != preview.id) return@withContext null
+        val url = notificationLink(tab.getString("url")) ?: return@withContext null
+        PendingTab(preview.id, url, preview.title)
+    }
 
     suspend fun exchange(code: String) {
         val proof = verifier ?: throw IOException("Sign in again from this device.")
         val result = request("/api/exchange", JSONObject().put("code", code).put("verifier", proof)
             .put("name", android.os.Build.MODEL))
-        withContext(Dispatchers.IO) { token = result.getString("token") }
+        withContext(Dispatchers.IO) { prefs.edit { putString("token", protect(result.getString("token"))) } }
         verifier = null
     }
 
@@ -96,11 +145,14 @@ class Api(context: Context) {
 
     suspend fun request(path: String, body: JSONObject? = null) = JSONObject(fetch(path, body))
 
-    private suspend fun fetch(path: String, body: JSONObject? = null): String {
-        val origin = server
+    private suspend fun fetch(path: String, body: JSONObject? = null, session: String? = null): String {
+        val registering = path == "/api/relay/register"
+        val origin = if (registering) "https://opentab.sh" else server
         return withContext(Dispatchers.IO) {
-            val credential = if (path.startsWith("/v1/")) token ?: throw SignedOut() else null
-            if (origin != server || (path == "/v1/push" && origin != BuildConfig.SERVER)) throw SignedOut()
+            val credential = if (path.startsWith("/v1/")) readSecret("token") ?: throw SignedOut() else null
+            if (session != null && session != prefs.getString("token", null)) throw SignedOut()
+            if (!registering && (origin != server || (path == "/v1/push" && custom) ||
+                (path == "/v1/relay" && !custom))) throw SignedOut()
             val connection = URL(origin + path).openConnection() as? HttpURLConnection
                 ?: throw IOException("Invalid OpenTab server address.")
             try {
@@ -116,7 +168,7 @@ class Api(context: Context) {
                     connection.outputStream.use { it.write(body.toString().toByteArray()) }
                 }
                 val status = connection.responseCode
-                if (status == 401) throw SignedOut()
+                if (status == 401 && !registering) throw SignedOut()
                 if (status !in 200..299) {
                     val response = connection.errorStream?.bufferedReader()?.use { it.readText() }
                     val hint = response?.let { runCatching { JSONObject(it).getString("message") }.getOrNull() }

@@ -178,7 +178,14 @@ private fun Header(profile: Profile, server: String, onRemove: (Device) -> Unit,
 
 @Composable
 private fun Devices(profile: Profile, model: Home, notifications: () -> Unit, onRemove: (Device) -> Unit, onHelp: () -> Unit) {
-    if (model.custom) Inbox(model)
+    if (model.custom) {
+        Inbox(model)
+        Text("Optional encrypted alerts use OpenTab’s relay. It sees your push token and timing. Your server encrypts the title and keeps the link.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(onClick = { if (model.relayEnabled) model.disableRelay() else notifications() }, enabled = !model.busy) {
+            Text(if (model.relayEnabled) "Turn off encrypted alerts" else "Enable encrypted alerts")
+        }
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("Your devices", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 23.sp, letterSpacing = (-.6).sp)
         IconButton(onClick = { model.reload(sync = true) }, enabled = !model.busy) {
@@ -273,9 +280,10 @@ private fun Login(signIn: (String) -> Unit, model: Home) {
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (primary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = .065f),
                 contentColor = if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)) {
-            Icon(painterResource(icon), null, Modifier.size(20.dp))
+            if (model.custom) Icon(Icons.Default.Lock, null, Modifier.size(20.dp))
+            else Icon(painterResource(icon), null, Modifier.size(20.dp))
             Spacer(Modifier.width(12.dp))
-            Text("Continue with $provider", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (model.custom) "Connect device" else "Continue with $provider", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(12.dp))
     }
@@ -303,7 +311,7 @@ private fun ServerSettings(model: Home, close: () -> Unit) {
     val origin = serverOrigin(value)
     AlertDialog(onDismissRequest = close, title = { Text("Server") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Only use a server you trust. It can see your tabs. Use the same address on every device. On private servers, open OpenTab or refresh to receive tabs.")
+            Text("Only use a server you trust. It can see your tabs. Use the same address on every device. Open OpenTab to see received tabs or enable encrypted alerts.")
             OutlinedTextField(value, onValueChange = { value = it }, label = { Text("HTTPS address") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 isError = origin == null, singleLine = true,

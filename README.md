@@ -6,16 +6,28 @@ Send a web page to another device. In Helium, use the toolbar popup or the page 
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/AugusDogus/opentab)
 
-Keep your devices and tabs in your own Cloudflare account. The button provisions a Worker, D1 database and SQLite Durable Objects. You supply a GitHub OAuth app so only your verified account can connect devices. No OpenTab account or push credentials are needed.
+Keep devices and tabs in your own Cloudflare account. The button provisions a Worker, D1 database and SQLite Durable Objects. Pairing works without an OpenTab account, OAuth app or push credentials.
 
-1. Click **Deploy to Cloudflare**. Pick a Worker name and note its HTTPS address, for example `https://opentab.example.workers.dev`.
-2. [Register a GitHub OAuth app](https://github.com/settings/applications/new) with that address as its homepage. For the authorization callback URL, append `/api/auth/callback/github` to the address.
-3. In Cloudflare, enter the app’s `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, your verified GitHub email as `OWNER_EMAIL`, and a new `BETTER_AUTH_SECRET` generated with `openssl rand -hex 32`. Keep these secrets out of Git. Use the repository root, `pnpm build` and `pnpm run deploy`. The deploy script applies D1 migrations before publishing.
-4. Open the Worker URL. On each device, sign out of OpenTab, choose **Use your own server**, enter the same HTTPS address and continue with GitHub. The extension requests access to that host. To switch back, sign out and choose **Use default server**.
+1. Generate a private setup code with `openssl rand -hex 16` and save it in a password manager.
+2. Click **Deploy to Cloudflare**, choose a Worker name and paste the code into the `SETUP_CODE` secret. Keep the repository root, `pnpm build` and `pnpm run deploy`. The deploy script applies D1 migrations before publishing.
+3. Copy the Worker address, for example `https://opentab.example.workers.dev`. Sign out on each device, choose **Use your own server** and enter that address.
+4. Choose **Connect device**, check the server address in the browser and enter the same setup code on each device. To switch back, sign out and choose **Use default server**.
+
+Anyone with the code can pair a device and manage the entire account. Never commit the code or put it in a URL. If it leaks, replace the Worker secret and sign out unrecognized devices. Changing the code preserves paired devices. Your server can read titles and URLs and open links in connected browsers, so use one you trust.
 
 If your store version lacks the server picker, build the [extension](#browser-extension), [Android app](#android) or [iOS app](#ios) from this checkout. Keep the default build settings and enter your Worker address in the app. Changing servers starts a separate session and does not transfer devices or tabs.
 
-Browsers receive tabs live. On a private server, open or refresh the phone app to see **Received tabs**. Open or dismiss a tab to remove it from the queue. Private delivery skips APNs and Firebase push. Your server can read the titles and URLs you send and open links in connected browsers, so use one you trust.
+### Optional encrypted alerts
+
+Browsers receive tabs live. Phones keep a **Received tabs** inbox on your Worker. Open or refresh the app to see it. Open or dismiss a tab to remove it. With alerts off, the private server does not contact OpenTab for delivery.
+
+Choose **Enable encrypted alerts** on a phone to use OpenTab’s relay. The official mobile builds use OpenTab’s APNs and Firebase credentials. The phone shares its push token with the relay and sends an opaque routing handle and a separate, device-generated preview key to your Worker. The Worker encrypts the title (or hostname) and tab ID with AES-256-GCM. The relay and push provider see the encrypted preview and routing metadata, including timing. The full URL stays on your server until the phone retrieves it. Titles can appear on the lock screen according to device settings.
+
+Tapping an alert retrieves the tab directly from your Worker. A failed push leaves it queued. Routing handles expire after 30 days and renew when you open the app after a week. Choose **Turn off encrypted alerts** to remove the registration from your server and the preview key from your phone. Already issued handles expire automatically.
+
+### Optional GitHub sign-in
+
+Existing private GitHub deployments keep working. To use GitHub instead of a setup code, omit `SETUP_CODE`, [register a GitHub OAuth app](https://github.com/settings/applications/new) and append `/api/auth/callback/github` to your Worker origin for the callback. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, your verified primary GitHub email as `OWNER_EMAIL`, and a new `BETTER_AUTH_SECRET` from `openssl rand -hex 32` as Worker secrets. The two sign-in methods use separate accounts.
 
 ## Architecture
 
@@ -26,7 +38,7 @@ OpenTab follows [Rat Stack](https://ratstack.sh/) with a pnpm and Turborepo work
 - `packages/db` contains the Drizzle schema and D1 migration. Each user’s Inbox Durable Object stores pending browser deliveries and self-hosted mobile deliveries in SQLite and manages live connections. A send queues one copy per recipient in a transaction, then signals the matching browser sockets. Each browser reads its own queue in arrival order, up to 50 tabs at a time. Acknowledging a tab removes it. Revoking or expiring a device clears its queue. Mobile delivery counts a successful APNs or FCM response as acceptance, not proof of opening.
 - `apps/extension` uses Effect UI, XState with @xstate/effect, and a Manifest V3 module service worker for Helium and Chromium 116 or later.
 - `apps/android` is a Kotlin and Jetpack Compose Material 3 app for Android 8 and later.
-- `apps/ios` is a SwiftUI Liquid Glass app and share extension for iOS 26 and later. They share a Keychain access group.
+- `apps/ios` contains the SwiftUI app, share extension and notification service extension for iOS 26 and later. They share a Keychain access group.
 - `apps/infra` declares the Worker, static assets, secrets, D1 migrations and Durable Object binding with Alchemy.
 
 This is a new database and protocol. Old Turso data, Expo tokens, extension sessions and queued tabs are not imported. Install the new clients and sign in again on each device. The previous service used a different database and protocol.
@@ -58,7 +70,7 @@ A disconnect triggers a retry after five seconds. A one-minute alarm can restart
 
 ### Android
 
-Use Android Studio, JDK 17 and Android SDK 36. For notifications on the hosted service, add the Firebase configuration for sh.opentab at apps/android/app/google-services.json. Private servers use the in-app inbox and need no Firebase configuration.
+Use Android Studio, JDK 17 and Android SDK 36. The inbox works without Firebase. Notifications through OpenTab require the matching Firebase configuration for sh.opentab at apps/android/app/google-services.json.
 
 ```sh
 cd apps/android
@@ -67,9 +79,9 @@ cd apps/android
 
 ### iOS
 
-Open apps/ios/OpenTab.xcodeproj with Xcode 27 or later. Build App Store and TestFlight archives with the iOS 27 SDK or later. Keep the deployment target at iOS 26.0 for both the app and the share extension.
+Open apps/ios/OpenTab.xcodeproj with Xcode 27 or later. Build App Store and TestFlight archives with the iOS 27 SDK or later. Keep the deployment target at iOS 26.0 for the app, share extension and notification service extension.
 
-Select a team for both targets. Enable Push Notifications on sh.opentab and Keychain Sharing for both sh.opentab and sh.opentab.share-extension using the group sh.opentab.shared with your app identifier prefix.
+Select a team for all three targets. Enable Push Notifications on sh.opentab and share the Keychain group sh.opentab.shared (with your app identifier prefix) across sh.opentab, sh.opentab.share-extension and sh.opentab.notification. Using the official push relay requires an app signed for the official APNs topic and environment.
 
 The following Apple service credentials are only needed if you operate a server with Apple sign-in or push notifications.
 
@@ -114,6 +126,6 @@ Tests run locally with a simulated OAuth provider, Miniflare, temporary D1 stora
 
 To preview a separate Alchemy stack, build the site, configure a Cloudflare profile in Alchemy, provide the variables from apps/server/.env.example in the process environment, then run `pnpm --filter @opentab/infra plan`. Alchemy manages the remote schema. Serve the Worker at the same origin as BETTER_AUTH_URL.
 
-The tag workflow builds the extension, a signed Android APK and an ad hoc iOS IPA. Set OPENTAB_SERVER_URL in GitHub repository variables. Configure the signing secrets listed in .github/workflows/release.yml, including both iOS provisioning profiles and the original Android signing key for upgrades. CI takes the release version from apps/extension/package.json. Manual workflow runs build artifacts only. Provide EXTENSION_PRIVATE_KEY_BASE64 to keep the same extension ID across signed CRX updates. Without it, the workflow packages the ZIP only.
+The tag workflow builds the extension, a signed Android APK and an ad hoc iOS IPA. Set OPENTAB_SERVER_URL in GitHub repository variables. Configure the signing secrets listed in .github/workflows/release.yml, including all three iOS provisioning profiles and the original Android signing key for upgrades. Use `IOS_NOTIFICATION_PROFILE_BASE64` for sh.opentab.notification. CI takes the release version from apps/extension/package.json. Manual workflow runs build artifacts only. Provide EXTENSION_PRIVATE_KEY_BASE64 to keep the same extension ID across signed CRX updates. Without it, the workflow packages the ZIP only.
 
 Before cutover, confirm the production origin, OAuth redirects and push environments, then repeat the staging checks with release builds. Keep the old deployment and its data available for rollback. Switch traffic only after verification and approval.

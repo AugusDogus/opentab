@@ -10,6 +10,7 @@ export default defineConfig({
         "terms/index.html",
         "auth/success/index.html",
         "login/index.html",
+        "pair/index.html",
       ],
     },
   },
