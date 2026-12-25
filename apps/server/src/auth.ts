@@ -41,6 +41,7 @@ const auth = (env: Env) =>
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.BETTER_AUTH_URL,
     trustedOrigins: [env.BETTER_AUTH_URL, "https://appleid.apple.com"],
+    account: { encryptOAuthTokens: true },
     socialProviders: {
       github:
         env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET
@@ -142,6 +143,7 @@ export async function authorize(request: Request, env: Env) {
   ) {
     const session =
       path === "/api/grant" ? await auth(env).api.getSession({ headers: request.headers }) : null;
+    if (path === "/api/grant" && !session) return invalid();
     if (
       env.SELF_HOSTED === "true" &&
       !pairing &&
@@ -165,6 +167,10 @@ export async function authorize(request: Request, env: Env) {
     await db.batch([
       db.delete(grant).where(lt(grant.expiresAt, Date.now())),
       db.delete(device).where(lt(device.expiresAt, Date.now())),
+      // A web sign-in connects one device, so a removed browser cannot reconnect with its old cookie.
+      ...(session
+        ? [db.delete(schema.session).where(eq(schema.session.id, session.session.id))]
+        : []),
       db.insert(grant).values({
         code,
         challenge: input.challenge,
