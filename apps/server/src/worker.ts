@@ -13,7 +13,8 @@ import {
   privateOwner,
   reviewEnabled,
 } from "./auth";
-import { database, type Env } from "./env";
+import { database, reason, type Env } from "./env";
+import type { Result } from "./inbox";
 import { relay, validAddress } from "./relay";
 import { validPublicKey } from "./preview";
 import { appleConfigured, notify } from "./push";
@@ -21,7 +22,16 @@ import { appleConfigured, notify } from "./push";
 export { Inbox } from "./inbox";
 
 const failed = () => new Unavailable({ message: "OpenTab is unavailable. Please try again." });
-const query = <A>(run: () => Promise<A>) => Effect.tryPromise({ try: run, catch: failed });
+const unavailable = (cause: string) => {
+  console.error("OpenTab query failed", cause);
+  return failed();
+};
+const query = <A>(run: () => Promise<A>) =>
+  Effect.tryPromise({ try: run, catch: (error) => unavailable(reason(error)) });
+const inboxQuery = <A>(run: () => Promise<Result<A>>) =>
+  Effect.flatMap(query(run), (result) =>
+    result.ok ? Effect.succeed(result.value) : Effect.fail(unavailable(result.reason)),
+  );
 
 async function authenticated(request: Request, env: Env) {
   const db = database(env);
@@ -80,7 +90,7 @@ async function authenticated(request: Request, env: Env) {
     destinations: devices,
     queueMobile: env.SELF_HOSTED === "true",
     notify: notify(env),
-    enqueue: (targets, tab) => query(() => inbox().enqueue(current.owner, targets, tab)),
+    enqueue: (targets, tab) => inboxQuery(() => inbox().enqueue(current.owner, targets, tab)),
   });
   const ok = { ok: true };
   const savePush = (pushToken: string | null, previewPublicKey: string | null) =>
@@ -154,7 +164,7 @@ async function authenticated(request: Request, env: Env) {
       })
       .handle("received", ({ payload }) => query(() => inbox().received(current.id, payload.id)))
       .handle("remove", ({ payload }) =>
-        query(() => inbox().remove(current.owner, payload.id)).pipe(
+        inboxQuery(() => inbox().remove(current.owner, payload.id)).pipe(
           Effect.flatMap((removed) =>
             removed
               ? Effect.succeed(ok)
@@ -163,10 +173,7 @@ async function authenticated(request: Request, env: Env) {
         ),
       )
       .handle("deleteAccount", () =>
-        query(async () => {
-          await inbox().deleteAccount(current.owner);
-          return ok;
-        }),
+        inboxQuery(() => inbox().deleteAccount(current.owner)).pipe(Effect.as(ok)),
       )
       .handle("send", ({ payload }) => send(current.id, payload).pipe(Effect.provide(service)))
       .handle("pending", () => query(() => inbox().pending(current.id)))
@@ -237,8 +244,8 @@ export default {
       }
       if (path.startsWith("/v1/")) return await authenticated(request, env);
       return new Response("Page not found", { status: 404 });
-    } catch {
-      console.error("OpenTab request failed", request.method, path);
+    } catch (error) {
+      console.error("OpenTab request failed", request.method, path, reason(error));
       return Response.json(failed(), { status: 503 });
     }
   },

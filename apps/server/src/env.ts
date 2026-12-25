@@ -1,4 +1,5 @@
 import type { Inbox } from "./inbox";
+import { DrizzleQueryError } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
 export interface Env {
@@ -31,3 +32,10 @@ export interface Env {
 }
 
 export const database = (env: Env) => drizzle(env.DB);
+
+// Drizzle messages contain query parameters, so only D1's own message is safe to log.
+export function reason(error: unknown) {
+  const cause = error instanceof DrizzleQueryError ? error.cause : error;
+  if (!(cause instanceof Error)) return "Unknown error";
+  return cause.message.startsWith("D1_ERROR") ? cause.message : cause.name;
+}

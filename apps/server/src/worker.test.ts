@@ -15,11 +15,14 @@ const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const appleKey = generateKeyPairSync("ec", { namedCurve: "P-256" });
 let appleSecret: string | null = null;
 const previews: string[] = [];
+const logs: string[] = [];
 const setupCode = randomUUID().replaceAll("-", "");
 const createRuntime = (owner?: string, pairing = false) =>
   new Miniflare(
     convertV4MiniflareOptions({
       modules: true,
+      handleStructuredLogs: ({ message }) => logs.push(message),
+      unsafeInspectDurableObjects: true,
       scriptPath: fileURLToPath(new URL("../build/worker.js", import.meta.url)),
       compatibilityDate: "2026-10-01",
       compatibilityFlags: ["nodejs_compat"],
@@ -60,6 +63,7 @@ const createRuntime = (owner?: string, pairing = false) =>
             notifications.push(await request.json());
             return new WorkerResponse(null, { status: 503 });
           case "https://api.sandbox.push.apple.com/3/device/" + "a".repeat(64):
+          case "https://api.sandbox.push.apple.com/3/device/" + "1".repeat(64):
             notifications.push(await request.json());
             return WorkerResponse.json({});
           case "https://appleid.apple.com/auth/token":
@@ -111,7 +115,17 @@ async function migrate(instance: Miniflare) {
 }
 beforeAll(async () => {
   const db = await migrate(runtime);
-  for (const id of ["alice", "bob", "push", "routing", "neighbor", "offline", "hybrid"]) {
+  for (const id of [
+    "alice",
+    "bob",
+    "push",
+    "routing",
+    "neighbor",
+    "offline",
+    "hybrid",
+    "failure",
+    "expiry",
+  ]) {
     await db
       .prepare("INSERT INTO user(id,name,email) VALUES (?,?,?)")
       .bind(id, id, id + "@example.org")
@@ -846,4 +860,108 @@ it("pairs with a setup code and sends only encrypted previews through an opt-in 
   } finally {
     await instance.dispose();
   }
+});
+
+it("keeps browsers connected and logs the cause when D1 fails inside the inbox", async () => {
+  const db = await runtime.getD1Database("DB");
+  const browser = await register("failure", "browser");
+  const phone = await register("failure", "ios");
+  const id = (await getProfile(phone)).current;
+  const socket = await connectBrowser(browser);
+  const messages: unknown[] = [];
+  socket.addEventListener("message", (event) => messages.push(event.data));
+  try {
+    await db
+      .prepare(
+        "CREATE TRIGGER outage BEFORE DELETE ON device WHEN OLD.user_id = 'failure' BEGIN SELECT RAISE(ABORT, 'simulated outage'); END",
+      )
+      .run();
+    logs.length = 0;
+    expect((await call("/v1/remove", browser, { id })).status).toBe(503);
+    expect((await call("/v1/delete-account", browser, {})).status).toBe(503);
+    await vi.waitFor(() =>
+      expect(logs.filter((line) => line.includes("simulated outage"))).toHaveLength(2),
+    );
+    expect(logs.join()).not.toContain(id);
+    await db.prepare("DROP TRIGGER outage").run();
+    socket.send("ping");
+    await vi.waitFor(() => expect(messages).toEqual(["pong"]));
+    expect((await call("/v1/send", phone, { url: "https://example.org/" })).status).toBe(200);
+    await vi.waitFor(() => expect(messages).toEqual(["pong", "pending"]));
+    expect((await call("/v1/remove", browser, { id })).status).toBe(200);
+  } finally {
+    await db.prepare("DROP TRIGGER IF EXISTS outage").run();
+    socket.close();
+  }
+});
+
+it("logs a schema mismatch without query parameters", async () => {
+  const db = await runtime.getD1Database("DB");
+  const token = await register("failure", "browser");
+  await db.prepare("ALTER TABLE device RENAME COLUMN preview_public_key TO missing").run();
+  try {
+    logs.length = 0;
+    expect((await call("/v1/profile", token)).status).toBe(503);
+    await vi.waitFor(() => expect(logs.join()).toContain("no such column"));
+    expect(logs.join()).not.toContain(hash(token));
+  } finally {
+    await db.prepare("ALTER TABLE device RENAME COLUMN missing TO preview_public_key").run();
+  }
+});
+
+it("deletes expired tabs by alarm and keeps hosted phone tabs for at most 24 hours", async () => {
+  const db = await runtime.getD1Database("DB");
+  const sender = await register("expiry", "browser");
+  const phone = await register("expiry", "ios");
+  const [first, second, browser] = await Promise.all(
+    ["browser", "browser", "browser"].map((platform) => register("expiry", platform)),
+  );
+  const publicKey = Buffer.from(xwing.keygen().publicKey).toString("base64");
+  expect((await call("/v1/alerts", phone, { token: "a".repeat(64), publicKey })).status).toBe(200);
+  const expire = (token: string | undefined, delay: number) =>
+    db
+      .prepare("UPDATE device SET expires_at = ? WHERE token_hash = ?")
+      .bind(Date.now() + delay, hash(token ?? ""))
+      .run();
+  const storage = await runtime.unsafeGetDurableObjectStorage("", "Inbox", { name: "expiry" });
+  const queue = () =>
+    storage.exec<{ target: string; expires: number }>("SELECT target, expires FROM queue");
+  const phoneId = (await getProfile(phone)).current;
+  const browserId = (await getProfile(browser ?? "")).current;
+  await Promise.all([expire(first, 3000), expire(second, 5000)]);
+  const day = 24 * 60 * 60 * 1000;
+  const sent = await call("/v1/send", sender, { url: "https://example.org/" });
+  const latest = Date.now() + day;
+  expect(await sent.json()).toEqual({ accepted: 4, failed: 0 });
+  expect(await queue()).toHaveLength(4);
+  await vi.waitFor(async () => expect(await queue()).toHaveLength(2), {
+    timeout: 15000,
+    interval: 200,
+  });
+  const expires = new Map((await queue()).map((row) => [row.target, row.expires]));
+  expect(expires.get(phoneId)).toBeLessThanOrEqual(latest);
+  expect(expires.get(phoneId)).toBeGreaterThan(latest - 60000);
+  expect(expires.get(browserId)).toBeGreaterThan(latest);
+});
+
+it("limits relay sends per phone across routing handles", async () => {
+  const address = { platform: "ios", token: "1".repeat(64) };
+  const handles: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const response = await call("/api/relay/register", "", address);
+    handles.push(
+      Schema.decodeUnknownSync(Schema.Struct({ handle: Schema.String }))(await response.json())
+        .handle,
+    );
+  }
+  const send = async (handle: string | undefined) =>
+    (await call("/api/relay/send", "", { handle, sealed: "A".repeat(1403) + "=" })).status;
+  const before = notifications.length;
+  // Separate budgets per handle would allow all 60 sends.
+  const statuses: number[] = [];
+  while (statuses.length < 60 && !statuses.includes(429))
+    statuses.push(await send(handles[statuses.length % 2]));
+  expect(statuses.at(-1)).toBe(429);
+  expect(statuses.slice(0, -1).every((status) => status === 204)).toBe(true);
+  expect(notifications.length - before).toBe(statuses.length - 1);
 });

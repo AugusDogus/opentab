@@ -3,7 +3,18 @@ import { and, eq, gt, isNotNull, or, sql } from "drizzle-orm";
 import type { Send } from "@opentab/core/api";
 import { device, user } from "@opentab/db";
 import { sendPreview } from "./relay";
-import { database, type Env } from "./env";
+import { database, reason, type Env } from "./env";
+
+export type Result<A> = { ok: true; value: A } | { ok: false; reason: string };
+
+// A throw inside blockConcurrencyWhile resets the object and drops every socket on the account.
+async function attempt<A>(run: () => Promise<A>): Promise<Result<A>> {
+  try {
+    return { ok: true, value: await run() };
+  } catch (error) {
+    return { ok: false, reason: reason(error) };
+  }
+}
 
 // One object per account. Socket tags survive hibernation and identify the receiving browser.
 export class Inbox extends DurableObject<Env> {
@@ -34,32 +45,36 @@ export class Inbox extends DurableObject<Env> {
     });
   }
 
-  enqueue(owner: string, targets: readonly string[], tab: Send) {
+  enqueue(owner: string, targets: readonly string[], tab: Send): Promise<Result<number>> {
     // Serialize membership checks with revocation so stale sends cannot recreate deleted queues.
     return this.ctx.blockConcurrencyWhile(async () => {
-      const recipients = await database(this.env)
-        .select({
-          id: device.id,
-          expires: device.expiresAt,
-          registration: device.pushToken,
-          publicKey: device.previewPublicKey,
-          platform: device.platform,
-        })
-        .from(device)
-        .where(
-          and(
-            eq(device.userId, owner),
-            this.env.SELF_HOSTED === "true"
-              ? undefined
-              : or(
-                  eq(device.platform, "browser"),
-                  and(isNotNull(device.previewPublicKey), isNotNull(device.pushToken)),
-                ),
-            gt(device.expiresAt, Date.now()),
-            sql`${device.id} IN (SELECT value FROM json_each(${JSON.stringify(targets)}))`,
+      const found = await attempt(async () =>
+        database(this.env)
+          .select({
+            id: device.id,
+            expires: device.expiresAt,
+            registration: device.pushToken,
+            publicKey: device.previewPublicKey,
+            platform: device.platform,
+          })
+          .from(device)
+          .where(
+            and(
+              eq(device.userId, owner),
+              this.env.SELF_HOSTED === "true"
+                ? undefined
+                : or(
+                    eq(device.platform, "browser"),
+                    and(isNotNull(device.previewPublicKey), isNotNull(device.pushToken)),
+                  ),
+              gt(device.expiresAt, Date.now()),
+              sql`${device.id} IN (SELECT value FROM json_each(${JSON.stringify(targets)}))`,
+            ),
           ),
-        );
-      if (!recipients.length) return 0;
+      );
+      if (!found.ok) return found;
+      const recipients = found.value;
+      if (!recipients.length) return { ok: true, value: 0 };
       const storage = this.ctx.storage;
       const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
       const deliveries = recipients.map((recipient) => ({
@@ -94,7 +109,7 @@ export class Inbox extends DurableObject<Env> {
         );
       }
       this.wake(recipients.map((d) => d.id));
-      return recipients.length;
+      return { ok: true, value: recipients.length };
     });
   }
 
@@ -134,24 +149,31 @@ export class Inbox extends DurableObject<Env> {
     if (next !== null) await storage.setAlarm(next);
   }
 
-  remove(owner: string, target: string) {
+  remove(owner: string, target: string): Promise<Result<boolean>> {
     return this.ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec("DELETE FROM queue WHERE target = ?", target);
-      const [removed] = await database(this.env)
-        .delete(device)
-        .where(and(eq(device.userId, owner), eq(device.id, target)))
-        .returning({ id: device.id });
-      if (removed) this.disconnect(target);
-      return !!removed;
+      const removed = await attempt(async () =>
+        database(this.env)
+          .delete(device)
+          .where(and(eq(device.userId, owner), eq(device.id, target)))
+          .returning({ id: device.id }),
+      );
+      if (!removed.ok) return removed;
+      if (removed.value.length) this.disconnect(target);
+      return { ok: true, value: removed.value.length > 0 };
     });
   }
 
-  deleteAccount(owner: string) {
+  deleteAccount(owner: string): Promise<Result<true>> {
     return this.ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec("DELETE FROM queue");
       await this.ctx.storage.deleteAlarm();
-      await database(this.env).delete(user).where(eq(user.id, owner));
+      const deleted = await attempt(async () =>
+        database(this.env).delete(user).where(eq(user.id, owner)),
+      );
+      if (!deleted.ok) return deleted;
       this.disconnect();
+      return { ok: true, value: true };
     });
   }
 
