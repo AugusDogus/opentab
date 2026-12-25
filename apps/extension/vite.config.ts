@@ -4,9 +4,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const dev = mode === "development";
   const server = new URL(
-    env.OPENTAB_SERVER_URL ||
-      env.PLASMO_PUBLIC_SERVER_URL ||
-      (dev ? "http://localhost:3000" : "https://opentab.sh"),
+    env.OPENTAB_SERVER_URL || (dev ? "http://localhost:3000" : "https://opentab.sh"),
   );
   if (server.protocol !== "https:" && !(dev && server.hostname === "localhost"))
     throw new Error("Set OPENTAB_SERVER_URL to an HTTPS origin.");
