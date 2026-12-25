@@ -27,25 +27,36 @@ final class Notifications: NSObject, UIApplicationDelegate, UNUserNotificationCe
         failure = error.localizedDescription
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        if (try? Credential.connection().preview(notification.request.content.userInfo)) != nil {
-            return [.banner, .list, .sound]
-        }
-        guard (try? Credential.connection())?.receivesPush == true,
-              let value = notification.request.content.userInfo["url"] as? String,
-              URL(string: value)?.isWebLink == true else { return [] }
-        return [.banner, .list, .sound]
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        let info = notification.request.content.userInfo
+        let connection = try? Credential.connection()
+        let link = (info["url"] as? String).flatMap { URL(string: $0) }
+        let shown = connection?.preview(info) != nil || (connection?.receivesPush == true && link?.isWebLink == true)
+        onMain { completionHandler(shown ? [.banner, .list, .sound] : []) }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
-        if let sealed = response.notification.request.content.userInfo["sealed"] as? String {
-            await MainActor.run { self.tapped = sealed }
-            return
+    // UIKit can abort if this completes off the main thread, which the async form does.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+        let opened = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+        let info = response.notification.request.content.userInfo
+        let sealed = info["sealed"] as? String
+        let link = (info["url"] as? String).flatMap { URL(string: $0) }
+        onMain {
+            defer { completionHandler() }
+            guard opened else { return }
+            if let sealed {
+                self.tapped = sealed
+            } else if let link, link.isWebLink, (try? Credential.connection())?.receivesPush == true {
+                UIApplication.shared.open(link)
+            }
         }
-        guard let value = response.notification.request.content.userInfo["url"] as? String,
-              let url = URL(string: value), url.isWebLink, (try? Credential.connection())?.receivesPush == true else { return }
-        await UIApplication.shared.open(url)
+    }
+
+    private nonisolated func onMain(_ action: @escaping @MainActor () -> Void) {
+        if Thread.isMainThread { MainActor.assumeIsolated(action) }
+        else { DispatchQueue.main.async { action() } }
     }
 }
 
@@ -159,6 +170,7 @@ struct Home: View {
             if let profile {
                 Composer(profile: profile, initialTarget: item.target) {
                     try clear()
+                    message = OpenTabError.signedOut.localizedDescription
                 }
                 .presentationDetents([.height(490), .large])
                 .presentationDragIndicator(.visible)
@@ -171,7 +183,7 @@ struct Home: View {
         }
         .task { refresh() }
         .onChange(of: phase) { _, value in
-            if value == .active && !busy && (returningFromSettings || hasSession) {
+            if value == .active && !busy && !deleting && removal == nil && (returningFromSettings || hasSession) {
                 returningFromSettings = false
                 refresh()
             }
@@ -482,8 +494,12 @@ struct Home: View {
             defer { busy = false }
             do { try await action() }
             catch OpenTabError.signedOut {
-                do { try clear() } catch { message = error.localizedDescription }
+                do {
+                    try clear()
+                    message = OpenTabError.signedOut.localizedDescription
+                } catch { message = error.localizedDescription }
             }
+            catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {}
             catch { message = error.localizedDescription }
         }
     }
