@@ -65,13 +65,15 @@ class Api(context: Context) {
     fun signedIn() = prefs.contains("token")
     fun clear() {
         prefs.edit {
-            remove("token"); remove("verifier"); remove("previewKey"); remove("previewSeed"); remove("renewed")
+            remove("token"); remove("verifier"); remove("previewKey"); remove("previewSeed"); remove("renewed"); remove("address")
         }
     }
 
     val alertsEnabled get() = signedIn() && (prefs.contains("previewKey") || prefs.contains("renewed"))
-    val needsRenewal get() = prefs.contains("previewKey") ||
-        System.currentTimeMillis() - prefs.getLong("renewed", 0) > 7 * 86_400_000L
+    private val registration get() = Registration(prefs.getString("address", null), prefs.getLong("renewed", 0),
+        prefs.contains("previewSeed"), prefs.contains("previewKey"))
+    val needsRenewal get() = registration.due(System.currentTimeMillis())
+    fun registered(address: String) = registration.current(address, System.currentTimeMillis())
 
     suspend fun registerAlerts(address: String, enable: Boolean = false) = relayLock.withLock {
         withContext(Dispatchers.IO) {
@@ -93,6 +95,7 @@ class Api(context: Context) {
             if (session == prefs.getString("token", null)) {
                 prefs.edit {
                     remove("previewKey")
+                    putString("address", address)
                     putLong("renewed", System.currentTimeMillis())
                 }
             }
@@ -104,7 +107,7 @@ class Api(context: Context) {
         if (custom) fetch("/v1/relay", JSONObject().put("registration", JSONObject.NULL), session)
         else fetch("/v1/push", JSONObject().put("token", JSONObject.NULL), session)
         if (session == prefs.getString("token", null)) {
-            prefs.edit { remove("previewKey"); remove("previewSeed"); remove("renewed") }
+            prefs.edit { remove("previewKey"); remove("previewSeed"); remove("renewed"); remove("address") }
         }
     }
 

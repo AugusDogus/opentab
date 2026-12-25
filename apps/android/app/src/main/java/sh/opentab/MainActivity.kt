@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
-        if (savedInstanceState == null) accept(intent)
+        if (freshIntent(savedInstanceState != null, intent.flags)) accept(intent)
         setContent {
             LaunchedEffect(model.busy, model.tappedPreview) {
                 if (!model.busy) model.openPreview { link ->
@@ -82,7 +82,8 @@ class MainActivity : ComponentActivity() {
             "sh.opentab.OPEN_PREVIEW" -> if (model.signedIn) {
                 model.tappedPreview = intent.getStringExtra("sealed")?.takeIf { it.length == 1404 || it.length == 2896 }
             }
-            Intent.ACTION_SEND -> model.share(intent.getStringExtra(Intent.EXTRA_TEXT), intent.getStringExtra(Intent.EXTRA_SUBJECT))
+            Intent.ACTION_SEND -> model.share(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
+                intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString())
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return
                 if (!model.custom && uri.toString() == "opentab://review") model.reviewRequested = true
@@ -108,6 +109,8 @@ class Home(private val app: Application) : AndroidViewModel(app) {
     var reviewRequested by mutableStateOf(false)
     var profile by mutableStateOf<Profile?>(null)
     var busy by mutableStateOf(false)
+    var sendInFlight by mutableStateOf(false)
+        private set
     var message by mutableStateOf<String?>(null)
     var draft by mutableStateOf<Draft?>(null)
         private set
@@ -163,9 +166,16 @@ class Home(private val app: Application) : AndroidViewModel(app) {
         profile = api.profile()
         pending = api.pending()
         val allowed = app.getSystemService(NotificationManager::class.java).tabsEnabled()
-        if (custom) {
-            if (relayEnabled && (api.needsRenewal || !allowed)) syncPush()
-        } else if (sync || allowed != api.alertsEnabled) syncPush()
+        val check = if (custom) relayEnabled && (sync || api.needsRenewal || !allowed)
+            else sync || allowed != api.alertsEnabled
+        if (check && !(allowed && registered())) syncPush()
+    }
+
+    private suspend fun registered(): Boolean {
+        if (FirebaseApp.getApps(app).isEmpty()) return false
+        // The hosted server reports this device as unavailable once its push token is gone.
+        val available = profile?.run { devices.any { it.id == current && it.available } } == true
+        return available && api.registered(FirebaseMessaging.getInstance().token.await())
     }
 
     fun acknowledge(tab: PendingTab) = perform {
@@ -213,7 +223,9 @@ class Home(private val app: Application) : AndroidViewModel(app) {
 
     fun share(text: String?, subject: String?) {
         draft = webLink(text)?.let { Draft.Shared(it, subject) }
-        message = if (draft == null) "Share text containing a web link." else null
+        message = null
+        // onResume reloads right after a share and clears message, so report this in the snackbar.
+        if (draft == null) receipt = "Share text containing a web link."
     }
 
     fun compose(target: String? = null) {
@@ -229,7 +241,12 @@ class Home(private val app: Application) : AndroidViewModel(app) {
     fun send(url: String, target: String?, close: () -> Unit) = perform {
         val sending = draft ?: return@perform
         val title = (sending as? Draft.Shared)?.takeIf { it.url == url }?.title
-        val result = api.request("/v1/send", JSONObject().put("url", url).put("title", title).put("target", target))
+        sendInFlight = true
+        val result = try {
+            api.request("/v1/send", JSONObject().put("url", url).put("title", title).put("target", target))
+        } finally {
+            sendInFlight = false
+        }
         if (draft !== sending) return@perform
         val accepted = result.getInt("accepted")
         val failed = result.getInt("failed")
