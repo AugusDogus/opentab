@@ -151,9 +151,10 @@ class Api(context: Context) {
 
     suspend fun pending(): List<PendingTab> {
         val tabs = JSONArray(fetch("/v1/pending"))
-        return List(tabs.length()) { i ->
+        return (0 until tabs.length()).mapNotNull { i ->
             val tab = tabs.getJSONObject(i)
-            val url = notificationLink(tab.getString("url")) ?: throw IOException("The server returned an invalid link.")
+            // One unreadable link must not hide the rest of the inbox.
+            val url = notificationLink(tab.getString("url")) ?: return@mapNotNull null
             PendingTab(tab.getString("id"), url, if (tab.isNull("title")) null else tab.getString("title"))
         }
     }

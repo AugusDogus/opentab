@@ -18,6 +18,17 @@ class LinksTest {
         assertNull(notificationLink(null))
     }
 
+    @Test fun acceptsLinksThatBrowsersSendUnescaped() {
+        for (link in listOf("https://example.org/a|b?x={y}", "https://example.org/?q=a^b", "https://example.org/100%",
+            "https://example.org/%zz", "https://example.org/#a#b")) {
+            assertEquals(link, notificationLink(link))
+        }
+        for (bad in listOf("https://user@example.org/a|b", "https://user:password@example.org/{x}", "intent://example.org/a|b",
+            "https://example.org/a|b extra", "https:///a|b", "https://example.org\\@evil.example/")) {
+            assertNull(bad, notificationLink(bad))
+        }
+    }
+
     @Test fun onlyHttpsOriginsCanReceiveCredentials() {
         assertEquals("https://mine.workers.dev", serverOrigin(" HTTPS://MINE.workers.dev:443/ "))
         assertEquals("https://example.org:9443", serverOrigin("https://example.org:9443"))

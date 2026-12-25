@@ -1,12 +1,14 @@
 package sh.opentab
 
 import java.net.URI
+import java.net.URL
 import java.security.MessageDigest
 
 fun webLink(text: String?): String? {
     val link = text?.let { Regex("""https?://\S+""", RegexOption.IGNORE_CASE).find(it)?.value } ?: return null
-    val uri = runCatching { URI(link) }.getOrNull() ?: return null
-    return link.takeIf { uri.host != null && uri.userInfo == null }
+    // Browsers send characters such as | and { unescaped, which java.net.URI rejects.
+    val url = runCatching { URL(link) }.getOrNull() ?: return null
+    return link.takeIf { !url.host.isNullOrEmpty() && url.userInfo == null }
 }
 
 fun notificationLink(value: String?): String? = webLink(value)?.takeIf { it == value }

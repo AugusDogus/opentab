@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 
 @Composable
 fun OpenTabTheme(content: @Composable () -> Unit) {
@@ -342,7 +343,7 @@ private fun Inbox(model: Home) {
                     }
                 }.padding(vertical = 10.dp)) {
                     Text(tab.title ?: tab.url, maxLines = 1, color = MaterialTheme.colorScheme.primary)
-                    Text(java.net.URI(tab.url).host.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                    Text(tab.url.toUri().host.orEmpty(), style = MaterialTheme.typography.bodySmall)
                 }
                 IconButton(enabled = !model.busy, onClick = { model.acknowledge(tab) }) {
                     Icon(Icons.Default.Close, "Dismiss tab")
