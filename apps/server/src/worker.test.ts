@@ -14,6 +14,7 @@ const playReview = randomUUID().replaceAll("-", "");
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const appleKey = generateKeyPairSync("ec", { namedCurve: "P-256" });
 let appleSecret: string | null = null;
+const revocations: Record<string, string>[] = [];
 const previews: string[] = [];
 const logs: string[] = [];
 const setupCode = randomUUID().replaceAll("-", "");
@@ -69,6 +70,11 @@ const createRuntime = (owner?: string, pairing = false) =>
           case "https://appleid.apple.com/auth/token":
             appleSecret = new URLSearchParams(await request.text()).get("client_secret");
             return WorkerResponse.json({ error: "invalid_grant" }, { status: 400 });
+          case "https://appleid.apple.com/auth/revoke": {
+            const form = Object.fromEntries(new URLSearchParams(await request.text()));
+            revocations.push(form);
+            return new WorkerResponse(null, { status: form.token === "apple-down" ? 503 : 200 });
+          }
           case "https://github.com/login/oauth/access_token":
             return WorkerResponse.json({ access_token: "mock", token_type: "bearer" });
           case "https://api.github.com/user":
@@ -412,6 +418,62 @@ it("exchanges Apple's form post with a short-lived client secret for the web Ser
   });
   expect(protectedHeader.kid).toBe("sign-in");
   expect(payload.exp).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 86400);
+});
+
+it.each(["apple-refresh", "apple-down"])(
+  "deletes the account and asks Apple to revoke %s",
+  async (refreshToken) => {
+    const db = await runtime.getD1Database("DB");
+    await db
+      .prepare("INSERT INTO user(id,name,email) VALUES (?,?,?)")
+      .bind(refreshToken, refreshToken, refreshToken + "@example.org")
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO account(id,account_id,provider_id,user_id,refresh_token,updated_at) VALUES (?,?,'apple',?,?,?)",
+      )
+      .bind(refreshToken, refreshToken, refreshToken, refreshToken, Date.now())
+      .run();
+    revocations.length = 0;
+    const phone = await register(refreshToken, "ios");
+    expect((await call("/v1/delete-account", phone, {})).status).toBe(200);
+    expect(
+      await db.prepare("SELECT id FROM user WHERE id = ?").bind(refreshToken).first(),
+    ).toBeNull();
+    expect(revocations).toMatchObject([
+      { client_id: "test.web", token: refreshToken, token_type_hint: "refresh_token" },
+    ]);
+    await jwtVerify(revocations[0]?.client_secret ?? "", appleKey.publicKey, {
+      subject: "test.web",
+    });
+  },
+);
+
+it("keeps the Apple authorization when the account cannot be deleted", async () => {
+  const db = await runtime.getD1Database("DB");
+  await db
+    .prepare("INSERT INTO user(id,name,email) VALUES (?,?,?)")
+    .bind("apple-stuck", "apple-stuck", "apple-stuck@example.org")
+    .run();
+  await db
+    .prepare(
+      "INSERT INTO account(id,account_id,provider_id,user_id,refresh_token,updated_at) VALUES (?,?,'apple',?,?,?)",
+    )
+    .bind("apple-stuck", "apple-stuck", "apple-stuck", "apple-stuck", Date.now())
+    .run();
+  const phone = await register("apple-stuck", "ios");
+  await db
+    .prepare(
+      "CREATE TRIGGER stuck BEFORE DELETE ON user WHEN OLD.id = 'apple-stuck' BEGIN SELECT RAISE(ABORT, 'stuck'); END",
+    )
+    .run();
+  revocations.length = 0;
+  try {
+    expect((await call("/v1/delete-account", phone, {})).status).toBe(503);
+    expect(revocations).toEqual([]);
+  } finally {
+    await db.prepare("DROP TRIGGER stuck").run();
+  }
 });
 
 async function githubGrant(

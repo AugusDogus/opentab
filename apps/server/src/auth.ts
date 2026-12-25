@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
-import { betterAuth } from "better-auth/minimal";
+import { betterAuth, type BetterAuthOptions } from "better-auth/minimal";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { decryptOAuthToken } from "better-auth/oauth2";
 import { and, eq, gt, lt } from "drizzle-orm";
 import { Schema } from "effect";
 import { SignJWT, importPKCS8 } from "jose";
@@ -36,7 +37,7 @@ function appleProvider(env: Env) {
 }
 
 const auth = (env: Env) =>
-  betterAuth({
+  betterAuth<BetterAuthOptions>({
     database: drizzleAdapter(database(env), { provider: "sqlite", schema }),
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.BETTER_AUTH_URL,
@@ -53,6 +54,28 @@ const auth = (env: Env) =>
           : undefined,
     },
   });
+
+// Account deletion must succeed even when Apple cannot be reached, so failures are only logged.
+export async function revokeApple(env: Env, refreshToken: string) {
+  try {
+    const provider = appleProvider(env);
+    const apple = typeof provider === "function" ? await provider() : provider;
+    if (!apple) return;
+    const response = await fetch("https://appleid.apple.com/auth/revoke", {
+      method: "POST",
+      body: new URLSearchParams({
+        client_id: apple.clientId,
+        client_secret: apple.clientSecret,
+        token: await decryptOAuthToken(refreshToken, await auth(env).$context),
+        token_type_hint: "refresh_token",
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) console.error("Apple token revocation failed", response.status);
+  } catch (cause) {
+    console.error("Apple token revocation failed", cause instanceof Error ? cause.name : "unknown");
+  }
+}
 
 export const digest = async (input: string) => {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));

@@ -4,7 +4,7 @@ import { HttpApiBuilder } from "effect/http-api";
 import { HttpRouter, HttpServer } from "effect/http";
 import { Api, Problem, SignedOut, Unavailable } from "@opentab/core/api";
 import { DeliveryService, send } from "@opentab/core/delivery";
-import { device, user } from "@opentab/db";
+import { account, device, user } from "@opentab/db";
 import {
   authorize,
   digest,
@@ -12,6 +12,7 @@ import {
   pairingMode,
   privateOwner,
   reviewEnabled,
+  revokeApple,
 } from "./auth";
 import { database, reason, type Env } from "./env";
 import type { Result } from "./inbox";
@@ -173,7 +174,17 @@ async function authenticated(request: Request, env: Env) {
         ),
       )
       .handle("deleteAccount", () =>
-        inboxQuery(() => inbox().deleteAccount(current.owner)).pipe(Effect.as(ok)),
+        inboxQuery(async () => {
+          const linked = await db
+            .select({ refreshToken: account.refreshToken })
+            .from(account)
+            .where(and(eq(account.userId, current.owner), eq(account.providerId, "apple")));
+          const deleted = await inbox().deleteAccount(current.owner);
+          if (deleted.ok)
+            for (const { refreshToken } of linked)
+              if (refreshToken) await revokeApple(env, refreshToken);
+          return deleted;
+        }).pipe(Effect.as(ok)),
       )
       .handle("send", ({ payload }) => send(current.id, payload).pipe(Effect.provide(service)))
       .handle("pending", () => query(() => inbox().pending(current.id)))
