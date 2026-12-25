@@ -29,7 +29,7 @@ Existing self-hosters should update the Worker and apply its D1 migrations with 
 
 ### Optional GitHub sign-in
 
-Existing private GitHub deployments keep working. To use GitHub instead of a setup code, omit `SETUP_CODE`, [register a GitHub OAuth app](https://github.com/settings/applications/new) and append `/api/auth/callback/github` to your Worker origin for the callback. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, your verified primary GitHub email as `OWNER_EMAIL`, and a new `BETTER_AUTH_SECRET` from `openssl rand -hex 32` as Worker secrets. The two sign-in methods use separate accounts.
+Existing private GitHub deployments keep working. To use GitHub instead of a setup code, omit `SETUP_CODE`, [register a GitHub OAuth app](https://github.com/settings/applications/new) and append `/api/auth/callback/github` to your Worker origin for the callback. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, your verified GitHub email as `OWNER_EMAIL`, and a new `BETTER_AUTH_SECRET` from `openssl rand -hex 32` as Worker secrets. For `OWNER_EMAIL`, use the public email on your GitHub profile, or your primary email if none is public. The two sign-in methods use separate accounts.
 
 ## Notification privacy
 

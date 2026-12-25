@@ -400,12 +400,7 @@ it("exchanges Apple's form post with a short-lived client secret for the web Ser
   expect(payload.exp).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 86400);
 });
 
-async function githubGrant(
-  instance: Miniflare,
-  origin: string,
-  platform: string,
-  verifier: string,
-) {
+async function githubSession(instance: Miniflare, origin: string) {
   const headers = { origin, "content-type": "application/json" };
   const start = await instance.dispatchFetch(origin + "/api/auth/sign-in/social", {
     method: "POST",
@@ -428,12 +423,20 @@ async function githubGrant(
     },
   );
   expect(callback.headers.get("location")).toContain("/login/?confirm=1");
-  return instance.dispatchFetch(origin + "/api/grant", {
-    method: "POST",
-    headers: { ...headers, cookie: cookies(callback.headers.getSetCookie()) },
-    body: JSON.stringify({ platform, challenge: hash(verifier) }),
-  });
+  const cookie = cookies(callback.headers.getSetCookie());
+  return (platform: string, verifier: string) =>
+    instance.dispatchFetch(origin + "/api/grant", {
+      method: "POST",
+      headers: { ...headers, cookie },
+      body: JSON.stringify({ platform, challenge: hash(verifier) }),
+    });
 }
+const githubGrant = async (
+  instance: Miniflare,
+  origin: string,
+  platform: string,
+  verifier: string,
+) => (await githubSession(instance, origin))(platform, verifier);
 
 it("connects a browser through Better Auth with a simulated GitHub provider", async () => {
   const origin = "https://test.local";
@@ -449,6 +452,27 @@ it("connects a browser through Better Auth with a simulated GitHub provider", as
     await exchange.json(),
   );
   expect((await getProfile(session.token)).name).toBe("sample");
+});
+
+it("issues one device grant per web sign-in", async () => {
+  const grant = await githubSession(runtime, "https://test.local");
+  expect((await grant("browser", hash(randomUUID()))).status).toBe(200);
+  expect((await grant("browser", hash(randomUUID()))).status).toBe(400);
+});
+
+it("encrypts stored provider tokens and accepts accounts saved before encryption", async () => {
+  const origin = "https://test.local";
+  const db = await runtime.getD1Database("DB");
+  const stored = () =>
+    db
+      .prepare("SELECT access_token FROM account WHERE provider_id = 'github'")
+      .first("access_token");
+  expect((await githubGrant(runtime, origin, "browser", hash(randomUUID()))).status).toBe(200);
+  expect(await stored()).toEqual(expect.any(String));
+  expect(await stored()).not.toBe("mock");
+  await db.prepare("UPDATE account SET access_token = 'mock'").run();
+  expect((await githubGrant(runtime, origin, "browser", hash(randomUUID()))).status).toBe(200);
+  expect(await stored()).not.toBe("mock");
 });
 
 it("submits mobile notifications to FCM and APNs and keeps push tokens private", async () => {
@@ -626,6 +650,9 @@ it("limits private grants to the verified owner and queues mobile tabs without p
   try {
     await Promise.all([migrate(instance), migrate(other)]);
     expect((await githubGrant(other, origin, "browser", hash(randomUUID()))).status).toBe(403);
+    const grant = await githubSession(instance, origin);
+    expect((await grant("browser", hash(randomUUID()))).status).toBe(200);
+    expect((await grant("browser", hash(randomUUID()))).status).toBe(400);
     const browser = await connect("browser");
     const phone = await connect("ios");
     const android = await connect("android");

@@ -39,7 +39,8 @@ async function login() {
   }
   const session = await auth.getSession();
   if (!session.data) return fail();
-  status.textContent = `Connect this ${platform === "browser" ? "browser" : platform === "ios" ? "Apple device" : "Android device"} as ${session.data.user.email}? Only continue if you started this sign-in.`;
+  const { email } = session.data.user;
+  status.textContent = `Connect this ${platform === "browser" ? "browser" : platform === "ios" ? "Apple device" : "Android device"} as ${email}? Only continue if you started this sign-in.`;
   button.hidden = false;
   button.onclick = () => {
     button.disabled = true;
@@ -50,8 +51,7 @@ async function login() {
     })
       .then(async (response) => {
         if (response.status === 403) {
-          status.textContent =
-            "Only the server owner can connect devices. Check the verified email on your GitHub account.";
+          status.textContent = `Only the server owner can connect devices. You signed in as ${email}. If this is your server, set OWNER_EMAIL to that address. Otherwise, sign in with the owner's GitHub account.`;
           button.hidden = true;
           return;
         }
