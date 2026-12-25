@@ -4,7 +4,7 @@ import { RelayRegistration, type Send } from "@opentab/core/api";
 import { digest } from "./auth";
 import type { Env } from "./env";
 import { sealPreview } from "./preview";
-import { sendEncrypted } from "./push";
+import { forget, sendEncrypted, type PushResult } from "./push";
 
 const Address = Schema.Union([
   Schema.Struct({
@@ -83,8 +83,8 @@ export async function relay(request: Request, env: Env, path: string) {
   if (!validAddress(address)) return invalid();
   if (!(await env.RELAY_LIMIT.limit({ key: "device:" + (await digest(address.token)) })).success)
     return limited();
-  const sent = await sendEncrypted(env, address.platform, address.token, input.sealed);
-  return new Response(null, { status: sent ? 204 : 502 });
+  const result = await sendEncrypted(env, address.platform, address.token, input.sealed);
+  return new Response(null, { status: result.status === "sent" ? 204 : 502 });
 }
 
 export async function sendPreview(
@@ -94,13 +94,13 @@ export async function sendPreview(
   publicKey: string | null,
   id: string,
   tab: Send,
-) {
+): Promise<PushResult> {
   if (publicKey !== null) {
     const sealed = await sealPreview({ publicKey }, id, tab);
     if (env.SELF_HOSTED === "true") return forward(registration, sealed);
-    if (!(await sendEncrypted(env, platform, registration, sealed)))
-      throw new Error("Push provider rejected preview");
-    return;
+    const result = await sendEncrypted(env, platform, registration, sealed);
+    if (result.status === "unregistered") await forget(env, registration);
+    return result;
   }
   if (env.SELF_HOSTED !== "true") throw new Error("Missing public key");
   const saved: unknown = JSON.parse(registration);
@@ -108,7 +108,7 @@ export async function sendPreview(
   return forward(saved.handle, await sealPreview(saved, id, tab));
 }
 
-async function forward(handle: string, sealed: string) {
+async function forward(handle: string, sealed: string): Promise<PushResult> {
   const response = await fetch("https://opentab.sh/api/relay/send", {
     method: "POST",
     redirect: "manual",
@@ -116,5 +116,7 @@ async function forward(handle: string, sealed: string) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ handle, sealed }),
   });
-  if (!response.ok) throw new Error("Relay rejected preview");
+  return response.ok
+    ? { status: "sent" }
+    : { status: "failed", code: response.status, reason: "Relay rejected preview" };
 }
