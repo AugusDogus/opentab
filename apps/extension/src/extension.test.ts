@@ -66,12 +66,14 @@ it("connects after sign-in, opens queued tabs once, and sends from the popup", a
   let pendingReads = 0;
   let acknowledged = false;
   let ackAttempts = 0;
+  let profileReads = 0;
   vi.stubGlobal("fetch", async (input: string | URL, init: RequestInit) => {
     expect(new URL(input).origin).toBe("https://api.test.local");
     const path = new URL(input).pathname;
     expect(new Headers(init.headers).get("authorization")).toBe("Bearer fake");
     switch (path) {
       case "/v1/profile":
+        profileReads++;
         return Response.json({
           current: "1",
           name: "Alex",
@@ -128,6 +130,7 @@ it("connects after sign-in, opens queued tabs once, and sends from the popup", a
     if (!(button instanceof HTMLButtonElement)) throw new Error("Missing button " + selector);
     button.click();
   };
+  const reads = profileReads;
   click("button.primary");
   await vi.waitFor(() => expect(document.body.textContent).toContain("Sent to 1 device."));
   expect(sent).toEqual([{ url: "https://example.org/", title: "Example" }]);
@@ -135,6 +138,13 @@ it("connects after sign-in, opens queued tabs once, and sends from the popup", a
   await vi.waitFor(() =>
     expect(sent[1]).toEqual({ url: "https://example.org/", title: "Example", target: "2" }),
   );
+  await vi.waitFor(() =>
+    expect(document.querySelector('button[aria-label="Send to Phone"]')).toHaveProperty(
+      "disabled",
+      false,
+    ),
+  );
+  expect(profileReads).toBe(reads);
   click('button[aria-label="Account and devices"]');
   await vi.waitFor(() => expect(document.body.textContent).toContain("Delete account"));
   click('button[aria-label="Back to sharing"]');
