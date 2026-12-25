@@ -2,7 +2,16 @@ import { Effect, Layer, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import { BrowserHost, Html } from "effect/ui/html";
 import { Problem, Profile, Unavailable, WebUrl } from "@opentab/core/api";
-import { browser, connection, session, signIn, store, tabPayload } from "./client";
+import {
+  authorized,
+  browser,
+  connection,
+  forget,
+  session,
+  signIn,
+  store,
+  tabPayload,
+} from "./client";
 import { defaultServer } from "./server";
 import "./popup.css";
 
@@ -42,20 +51,34 @@ async function execute(action: typeof Action.Type): Promise<typeof Message.Type>
   }
   const saved = await connection();
   const { server } = saved;
-  const [active, [tab]] = await Promise.all([
-    session(saved),
-    browser<chrome.tabs.Tab[]>((done) =>
-      chrome.tabs.query({ active: true, currentWindow: true }, done),
-    ),
-  ]);
-  if (!active) {
-    return result(
+  const query = browser<chrome.tabs.Tab[]>((done) =>
+    chrome.tabs.query({ active: true, currentWindow: true }, done),
+  );
+  const signedOut = (tab?: chrome.tabs.Tab) =>
+    result(
       Page.SignedOut({
         server,
         review: server === defaultServer && tab?.url === server + "/review/",
       }),
     );
+  if (action._tag === "Send") {
+    const [active, [tab]] = await Promise.all([authorized(saved), query]);
+    if (!active) return signedOut(tab);
+    if (!tab || !Schema.is(WebUrl)(tab.url))
+      return Message.Status({ text: "Open a web page first." });
+    const sent = await Effect.runPromise(
+      active.api.send({ payload: tabPayload(tab.url, tab.title, action.target) }),
+    ).catch((error: unknown) => forget(error, active.token));
+    if (!sent) return signedOut(tab);
+    const { accepted, failed } = sent;
+    return Message.Status({
+      text:
+        `Sent to ${accepted} device${accepted === 1 ? "" : "s"}.` +
+        (failed ? ` ${failed} unavailable.` : ""),
+    });
   }
+  const [active, [tab]] = await Promise.all([session(saved), query]);
+  if (!active) return signedOut(tab);
   const { api, profile } = active;
   if (action._tag === "Delete" || action._tag === "Remove") {
     const question =
@@ -69,18 +92,6 @@ async function execute(action: typeof Action.Type): Promise<typeof Message.Type>
       await store({ token: null });
     }
     return execute(Action.Refresh());
-  }
-  if (action._tag === "Send") {
-    if (!tab || !Schema.is(WebUrl)(tab.url))
-      return Message.Status({ text: "Open a web page first." });
-    const { accepted, failed } = await Effect.runPromise(
-      api.send({ payload: tabPayload(tab.url, tab.title, action.target) }),
-    );
-    return Message.Status({
-      text:
-        `Sent to ${accepted} device${accepted === 1 ? "" : "s"}.` +
-        (failed ? ` ${failed} unavailable.` : ""),
-    });
   }
   updateMenu();
   return result(

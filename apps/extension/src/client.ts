@@ -75,21 +75,39 @@ export function tabPayload(url: string, title?: string, target?: string) {
   return { url, ...(title ? { title } : {}), ...(target ? { target } : {}) };
 }
 
-export async function session(saved?: Awaited<ReturnType<typeof connection>>) {
+type Saved = Awaited<ReturnType<typeof connection>>;
+export async function authorized(saved?: Saved) {
   const { token, server } = saved ?? (await connection());
-  if (typeof token !== "string") return null;
-  const api = await client(token, server);
+  return token === null ? null : { token, server, api: await client(token, server) };
+}
+
+export async function forget(error: unknown, token: string) {
+  if (!Schema.is(SignedOut)(error)) throw error;
+  if ((await read("token")) === token) await store({ token: null });
+  return null;
+}
+
+export async function session(saved?: Saved) {
+  const active = await authorized(saved);
+  if (!active) return null;
   try {
-    return { token, server, api, profile: await Effect.runPromise(api.profile()) };
+    return { ...active, profile: await Effect.runPromise(active.api.profile()) };
   } catch (error) {
-    if (!Schema.is(SignedOut)(error)) throw error;
-    if ((await read("token")) === token) await store({ token: null });
-    return null;
+    return forget(error, active.token);
   }
 }
 
-export const openTab = (url: string) =>
-  browser<chrome.tabs.Tab>((done) => chrome.tabs.create({ url }, done));
+export async function openTab(url: string) {
+  try {
+    await browser<chrome.tabs.Tab>((done) => chrome.tabs.create({ url }, done));
+  } catch (error) {
+    // The browser can keep running without a window. Other failures are transient.
+    if (!(error instanceof Error && error.message.startsWith("No current window"))) throw error;
+    await browser<chrome.windows.Window | undefined>((done) =>
+      chrome.windows.create({ url }, done),
+    );
+  }
+}
 
 export async function signIn(provider: string) {
   const verifier = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) =>

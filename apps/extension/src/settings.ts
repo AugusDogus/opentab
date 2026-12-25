@@ -23,27 +23,38 @@ if (form && input && submit && reset && status) {
       status.textContent = "Enter an HTTPS origin without a path, credentials, query or fragment.";
       return;
     }
-    if (server === current.server) {
-      status.textContent = "This server is already selected.";
-      return;
-    }
-    if (
-      current.token &&
-      !confirm(
-        "Disconnect this browser locally? Sign out in the popup first to also remove it from the old server.",
-      )
-    )
-      return;
     submit.disabled = true;
     try {
+      const { hostname } = new URL(server);
+      const origins = [`https://${hostname}/*`];
+      let granted = false;
       if (server !== defaultServer) {
-        const allowed = await chrome.permissions.request({
-          origins: [`https://${new URL(server).hostname}/*`],
-        });
+        // Request before confirm() because user activation expires while the dialog is open.
+        const [had, allowed] = await Promise.all([
+          chrome.permissions.contains({ origins }),
+          chrome.permissions.request({ origins }),
+        ]);
         if (!allowed) {
           status.textContent = "Allow access to this host to connect. Your server has not changed.";
           return;
         }
+        granted = !had;
+      }
+      if (server === current.server) {
+        status.textContent = granted
+          ? "Access to this server is restored."
+          : "This server is already selected.";
+        return;
+      }
+      if (
+        current.token &&
+        !confirm(
+          "Disconnect this browser locally? Sign out in the popup first to also remove it from the old server.",
+        )
+      ) {
+        if (granted && hostname !== new URL(current.server).hostname)
+          await chrome.permissions.remove({ origins });
+        return;
       }
       const latest = await connection();
       if (latest.server !== current.server || latest.token !== current.token) {
