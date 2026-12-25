@@ -88,9 +88,16 @@ export class Inbox extends DurableObject<Env> {
       for (const { registration, publicKey, tabId, platform } of deliveries) {
         if (!registration || platform === "browser") continue;
         this.ctx.waitUntil(
-          sendPreview(this.env, platform, registration, publicKey, tabId, tab).catch(() => {
-            console.warn("Encrypted notification failed. Tab remains queued.");
-          }),
+          sendPreview(this.env, platform, registration, publicKey, tabId, tab).then(
+            (result) => {
+              if (result.status !== "sent")
+                console.warn("Encrypted notification failed. Tab remains queued.", result);
+            },
+            (error: unknown) => {
+              const reason = error instanceof Error ? error.name : "Unknown error";
+              console.warn("Encrypted notification failed. Tab remains queued.", reason);
+            },
+          ),
         );
       }
       this.wake(recipients.map((d) => d.id));

@@ -9,6 +9,14 @@ import { jwtVerify } from "jose";
 import { Profile, Tab } from "@opentab/core/api";
 
 const notifications: unknown[] = [];
+let tokenRequests = 0;
+let rejecting = async () => {};
+const fcmErrors = new Map<unknown, [status: number, error: Record<string, unknown>]>([
+  ["android-gone", [404, { status: "NOT_FOUND", details: [{ errorCode: "UNREGISTERED" }] }]],
+  ["android-missing", [404, { status: "NOT_FOUND" }]],
+  ["android-denied", [401, { status: "UNAUTHENTICATED" }]],
+]);
+const FcmRequest = Schema.Struct({ message: Schema.Struct({ token: Schema.String }) });
 const appleReview = randomUUID().replaceAll("-", "");
 const playReview = randomUUID().replaceAll("-", "");
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -62,6 +70,14 @@ const createRuntime = (owner?: string, pairing = false) =>
           case "https://api.sandbox.push.apple.com/3/device/" + "a".repeat(64):
             notifications.push(await request.json());
             return WorkerResponse.json({});
+          case "https://api.sandbox.push.apple.com/3/device/" + "d".repeat(64):
+            await rejecting();
+            return WorkerResponse.json({ reason: "Unregistered" }, { status: 410 });
+          case "https://api.sandbox.push.apple.com/3/device/" + "e".repeat(64):
+            return WorkerResponse.json({ reason: "BadDeviceToken" }, { status: 400 });
+          case "https://api.sandbox.push.apple.com/3/device/" + "c".repeat(64):
+            await new Promise((resolve) => setTimeout(resolve, 14000));
+            return WorkerResponse.json({});
           case "https://appleid.apple.com/auth/token":
             appleSecret = new URLSearchParams(await request.text()).get("client_secret");
             return WorkerResponse.json({ error: "invalid_grant" }, { status: 400 });
@@ -74,8 +90,16 @@ const createRuntime = (owner?: string, pairing = false) =>
               { email: "sample@example.org", verified: true, primary: true },
             ]);
           case "https://oauth2.googleapis.com/token":
+            tokenRequests++;
             return WorkerResponse.json({ access_token: "push" });
-          case "https://fcm.googleapis.com/v1/projects/test/messages:send":
+          case "https://fcm.googleapis.com/v1/projects/test/messages:send": {
+            const body = Schema.decodeUnknownSync(FcmRequest)(await request.clone().json());
+            const rejection = fcmErrors.get(body.message.token);
+            if (rejection)
+              return WorkerResponse.json({ error: rejection[1] }, { status: rejection[0] });
+            notifications.push(await request.json());
+            return WorkerResponse.json({});
+          }
           case "https://api.sandbox.push.apple.com/3/device/abc123":
             notifications.push(await request.json());
             return WorkerResponse.json({});
@@ -111,7 +135,17 @@ async function migrate(instance: Miniflare) {
 }
 beforeAll(async () => {
   const db = await migrate(runtime);
-  for (const id of ["alice", "bob", "push", "routing", "neighbor", "offline", "hybrid"]) {
+  for (const id of [
+    "alice",
+    "bob",
+    "push",
+    "routing",
+    "neighbor",
+    "offline",
+    "hybrid",
+    "gone",
+    "slow",
+  ]) {
     await db
       .prepare("INSERT INTO user(id,name,email) VALUES (?,?,?)")
       .bind(id, id, id + "@example.org")
@@ -480,6 +514,75 @@ it("submits mobile notifications to FCM and APNs and keeps push tokens private",
     false,
   );
 });
+
+it("retires only push tokens the provider reports as unregistered", async () => {
+  const browser = await register("gone", "browser");
+  const ios = await register("gone", "ios");
+  const android = await register("gone", "android");
+  const url = "https://example.org/gone";
+  const available = async (token: string) => {
+    const { current, devices } = await getProfile(token);
+    return devices.find((d) => d.id === current)?.available;
+  };
+  const sendTo = async (token: string) =>
+    (await call("/v1/send", browser, { url, target: (await getProfile(token)).current })).status;
+  const push = async (phone: string, token: string) =>
+    expect((await call("/v1/push", phone, { token })).status).toBe(200);
+  const gone = "d".repeat(64);
+
+  await push(android, "android-missing");
+  expect(await sendTo(android)).toBe(503);
+  expect(await available(android)).toBe(true);
+  await push(android, "android-gone");
+  expect(await sendTo(android)).toBe(503);
+  expect(await available(android)).toBe(false);
+  await push(ios, "e".repeat(64));
+  expect(await sendTo(ios)).toBe(503);
+  expect(await available(ios)).toBe(true);
+
+  // A phone that registers again while the old token is being rejected stays available.
+  rejecting = () => push(ios, "abc123");
+  await push(ios, gone);
+  expect(await sendTo(ios)).toBe(503);
+  expect(await available(ios)).toBe(true);
+  rejecting = async () => {};
+
+  const publicKey = Buffer.from(xwing.keygen().publicKey).toString("base64");
+  expect((await call("/v1/alerts", ios, { token: gone, publicKey })).status).toBe(200);
+  expect(await sendTo(ios)).toBe(200);
+  await vi.waitFor(async () => expect(await available(ios)).toBe(false));
+  expect(await pending(ios)).toMatchObject([{ url }]);
+  expect(await sendTo(ios)).toBe(400);
+  expect((await call("/v1/push", ios, { token: "abc123" })).status).toBe(400);
+});
+
+it("reuses the Google access token until FCM rejects it", async () => {
+  const browser = await register("push", "browser");
+  const android = await register("push", "android");
+  const target = (await getProfile(android)).current;
+  const sendWith = async (token: string) => {
+    expect((await call("/v1/push", android, { token })).status).toBe(200);
+    return (await call("/v1/send", browser, { url: "https://example.org/", target })).status;
+  };
+  expect(await sendWith("android-cached")).toBe(200);
+  const before = tokenRequests;
+  expect(await sendWith("android-cached")).toBe(200);
+  expect(tokenRequests).toBe(before);
+  expect(await sendWith("android-denied")).toBe(503);
+  expect(tokenRequests).toBe(before);
+  expect(await sendWith("android-cached")).toBe(200);
+  expect(tokenRequests).toBe(before + 1);
+});
+
+it("gives up on a stalled push provider and still delivers to other devices", async () => {
+  const browser = await register("slow", "browser");
+  const ios = await register("slow", "ios");
+  const android = await register("slow", "android");
+  expect((await call("/v1/push", ios, { token: "c".repeat(64) })).status).toBe(200);
+  expect((await call("/v1/push", android, { token: "android-slow" })).status).toBe(200);
+  const response = await call("/v1/send", browser, { url: "https://example.org/slow" });
+  expect(await response.json()).toEqual({ accepted: 1, failed: 1 });
+}, 30000);
 
 async function openHybrid(sealed: string, seed: Uint8Array) {
   const bytes = Buffer.from(sealed, "base64");
