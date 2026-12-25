@@ -12,6 +12,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -47,9 +49,12 @@ fun Composer(draft: Draft, profile: Profile, model: Home, close: () -> Unit) {
             Button(enabled = link != null && !model.busy && profile.destinations.isNotEmpty(),
                 onClick = { if (link != null) model.send(link, target ?: profile.destinations.singleOrNull()?.id, close) },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
-                Icon(painterResource(R.drawable.plane), null, Modifier.size(20.dp))
+                if (model.sendInFlight) CircularProgressIndicator(
+                    Modifier.size(20.dp).semantics { contentDescription = "Sending" },
+                    color = LocalContentColor.current, strokeWidth = 2.dp)
+                else Icon(painterResource(R.drawable.plane), null, Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
-                Text(if (model.busy) "Sending…" else "Send")
+                Text("Send")
             }
             Spacer(Modifier.height(18.dp))
         }
