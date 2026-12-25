@@ -2,23 +2,12 @@
   "name": "opentab",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@11.29.0",
-  "engines": {
-    "node": ">=24.18"
-  },
-  "cloudflare": {
-    "bindings": {
-      "SETUP_CODE": {
-        "description": "Generate a private pairing code with `openssl rand -hex 16`. Save these 32 characters in your password manager. Enter the same code on each device."
-      }
-    }
-  },
   "scripts": {
     "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
     "dev": "turbo dev",
     "build": "turbo build --summarize",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint apps packages",
+    "lint": "oxlint --deny-warnings apps packages",
     "test": "pnpm --filter @opentab/server build && vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
     "dev:server": "pnpm --filter @opentab/server dev",
@@ -38,5 +27,16 @@
     "typescript": "7.0.2",
     "vitest": "5.1.2",
     "wrangler": "4.173.1"
+  },
+  "engines": {
+    "node": ">=24.18"
+  },
+  "packageManager": "pnpm@11.29.0",
+  "cloudflare": {
+    "bindings": {
+      "SETUP_CODE": {
+        "description": "Generate a private pairing code with `openssl rand -hex 16`. Save these 32 characters in your password manager. Enter the same code on each device."
+      }
+    }
   }
 }

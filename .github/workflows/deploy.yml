@@ -49,10 +49,11 @@ jobs:
         run: |
           for attempt in {1..12}; do
             if curl -fsS --max-time 10 https://opentab.sh/health | jq -e '.ok == true' &&
+              test "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer 0' https://opentab.sh/v1/profile)" = 401 &&
               curl -fsS --max-time 10 https://opentab.sh/ | cmp -s - apps/server/dist/index.html; then
               exit 0
             fi
             sleep 5
           done
-          echo "::error::Production health or homepage did not match the build."
+          echo "::error::Production health, D1-backed sign-in check, or homepage did not match the build. If /v1/profile is not 401, check for unapplied D1 migrations."
           exit 1

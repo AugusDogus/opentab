@@ -2,9 +2,10 @@
   "$schema": "https://turbo.build/schema.json",
   "tasks": {
     "build": {
+      "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", ".env*"],
       "outputs": ["dist/**", "build/**"],
-      "env": ["OPENTAB_SERVER_URL", "PLASMO_PUBLIC_SERVER_URL"]
+      "env": ["OPENTAB_SERVER_URL"]
     },
     "dev": { "cache": false, "persistent": true }
   }
